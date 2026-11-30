@@ -21,7 +21,7 @@ Recorded 2026-11-22 on Ubuntu Linux `x86_64` (Node 24, `pnpm 12.21.0`). The remo
 | `--stop-source-pid` stops a running Claude Code 2.1.329 process (`claude mcp serve`, no credentials) with SIGTERM; planted history arrives rewritten for the remote path (added 2026-11-23; skipped without Claude Code, as in CI) | PASS | `packages/cli/test/move.test.ts` |
 | Remote arguments containing shell syntax refused | PASS | `packages/host-ssh/test/move.test.ts` |
 
-`pnpm check`: 848 passed, 2 skipped (832 when first recorded). The SSH tests skip when no local `sshd` binary exists; the Codex tests skip when no supported Codex CLI is installed and the Claude Code stop test when Claude Code is not installed, which is the case in CI for both.
+`pnpm check`: 843 passed, 8 skipped (832 when first recorded). The SSH tests skip when no local `sshd` binary exists; the Codex tests skip when no supported Codex CLI is installed and the Claude Code stop test when Claude Code is not installed, which is the case in CI for both.
 
 ## Not established
 
