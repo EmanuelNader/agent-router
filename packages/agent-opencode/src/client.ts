@@ -23,7 +23,7 @@ const pendingInboxItemSchema = z.object({
   delivery: z.enum(['steer', 'queue']),
   payload: z.object({ text: z.string(), metadata: z.record(z.string(), z.unknown()).optional() }).strict(),
 }).strict();
-/** A pending inbox item a checkpoint can carry: text only, with an admission endpoint in OpenCode 2.3.2. */
+/** A pending inbox item a checkpoint can carry: text only, with an admission endpoint in OpenCode 2.4.2. */
 export type PendingInboxItem = z.infer<typeof pendingInboxItemSchema>;
 
 function toPendingInboxItem(item: InboxItem): PendingInboxItem {
@@ -38,7 +38,7 @@ function toPendingInboxItem(item: InboxItem): PendingInboxItem {
   return carried.data;
 }
 
-/** Pinned to OpenCode 2.3.2. Transfer data can contain private conversation text. */
+/** Pinned to OpenCode 2.4.2. Transfer data can contain private conversation text. */
 export class OpenCodeClient {
   private readonly url: URL;
   private readonly authorization: string;
@@ -144,7 +144,7 @@ export class OpenCodeClient {
   /**
    * Admits an inbox item without waking the agent loop. Passing the original ID makes the call idempotent;
    * without one OpenCode mints a new ID.
-   * Only user and synthetic items have an admission endpoint in OpenCode 2.3.2.
+   * Only user and synthetic items have an admission endpoint in OpenCode 2.4.2.
    */
   async admitInboxItem(
     sessionId: string, item: Pick<InboxItem, 'type' | 'delivery' | 'payload'> & { id?: string },

@@ -14,11 +14,24 @@ Checkpoints carry text-only `user` and `synthetic` inbox items and refuse everyt
 | Re-admitting each item through `/prompt` (`user`) or `/synthetic` (`synthetic`) with its original `id` keeps IDs, order, delivery mode and text | PASS |
 | Re-admitting the same IDs a second time creates no duplicates | PASS |
 
+## OpenCode 2.4.2 follow-up — 2026-11-30
+
+Using isolated OpenCode 2.3.2 and 2.4.2 servers on loopback (Node 24.22.3, `pnpm 12.23.0`), `GET /openapi.json` returned OpenAPI 3.1.0 for both releases.
+
+| Comparison | Result |
+| --- | --- |
+| `GET /api/session/{sessionID}/inbox`, `DELETE` and `PATCH /api/session/{sessionID}/inbox/{inboxID}` | PASS: same paths and parameter schemas |
+| `PATCH .../inbox/{inboxID}` request | PASS: required `delivery`, enum `steer` or `queue`; unchanged |
+| `POST /api/session/{sessionID}/prompt` request | PASS: required `text`; optional `id`, `files`, `agents`, `skills`, `metadata`, `delivery`, and `resume`; unchanged |
+| `POST /api/session/{sessionID}/synthetic` request | PASS: required `text`; optional `id`, `description`, `metadata`, `delivery`, and `resume`; unchanged |
+| Admission endpoints for `compaction` and `move` inbox items | PASS: neither type has an admission endpoint. `/compact` and `/move` remain direct session actions, not inbox admission routes |
+| 2.3.2 source pending inbox exported with `exportSessionForCheckpoint` and imported into 2.4.2 with `importSession` | PASS: queued and steered text prompts plus the shell synthetic item were carried and delivered through the loopback stub model (`inbox-delivery.test.ts`, 1 passed) |
+
 ## What this does and does not establish
 
 - Text-only `user` and `synthetic` items can be listed on the source and re-admitted on the destination without waking the agent loop.
-- `compaction` and `move` items have no admission endpoint in the 2.3.2 OpenAPI document, so they cannot be carried and block capture.
-- Not tested: prompts with file, agent, or skill attachments (the list and admission schemas use different attachment types); any release other than 2.3.2.
+- `compaction` and `move` items have no admission endpoint in the 2.3.2 or 2.4.2 OpenAPI documents, so they cannot be carried and block capture.
+- Not tested: prompts with file, agent, or skill attachments (the list and admission schemas use different attachment types); releases other than 2.3.2 and 2.4.2. The only cross-version inbox transfer observed was 2.3.2 to 2.4.2.
 - The inbox API is not marked stable upstream. Its lifecycle is still being designed ([opencode#35966](https://github.com/anomalyco/opencode/issues/35966)). A report of delivered items leaving stale queued entries ([opencode#62618](https://github.com/anomalyco/opencode/issues/62618)) was closed as not planned on 2026-11-10: the maintainer could not reproduce it on 2.2.5, found the server inbox empty after delivery, and suspects a display problem in the terminal UI. That was not rerun here on 2.3.2.
 
 ## Capture and restore
