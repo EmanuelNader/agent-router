@@ -1,71 +1,64 @@
-# Plan: easy setup of a coding agent on a VPS
+# Plan: one command from an Oracle account to a running Claude Code agent
 
 Status: proposed, not implemented. Written 2026-12-01.
 
 ## Goal
 
-Getting a coding agent running on a VPS should take one command once the user has a Linux machine they can SSH into. Today it takes many manual steps:
+A developer who has just signed up for Oracle Cloud runs one command and gets Claude Code running on an Always Free VM, which they can reconnect to from the laptop:
 
-- `oci:up` and `hetzner:up` need a cloud API key plus several IDs and flags, and have never run against a live account.
-- The cloud-init worker installs Node and OpenCode only. It does not install Codex, Claude Code, or Agent Router, so `move` to that worker refuses.
-- Logging the agent in, keeping it running after disconnect, and reconnecting are left to the user.
+```sh
+agent-router init          # browser logins, then create, install, start
+agent-router connect       # attach to the running agent
+agent-router down          # delete everything init created
+```
 
-Agent Router stays local-first: no hosted service, no stored provider credentials, user-owned machines.
+Creating the Oracle account stays manual. It needs identity and card verification, and Oracle's terms forbid automating it.
 
-## Commands
+Today the same result takes a cloud API key, four OCIDs, eight `oci:up` flags, a manual SSH key, and manual installation of Agent Router and the agent. The cloud-init worker installs only OpenCode, and `oci:up` has never run against a live account.
 
-### 1. `agent-router setup <user@host> --agent <claude-code|codex-cli|opencode|none>`
+Agent Router stays local-first: no hosted service, and no long-lived cloud credential stored.
 
-Makes any SSH-reachable Linux host ready to run an agent and to receive `move`.
+## `agent-router init` flow
 
-1. Preflight over SSH, changing nothing: Linux, `x86_64` or `aarch64`, free disk, existing Node, `tmux`, passwordless `sudo`.
-2. Install into the login user's home (`~/.agent-router`), with no root needed:
-   - Node 24 from the official tarball, checked against the SHA-256 values already pinned in `packages/cloud-oci/src/cloud-init.ts`.
-   - Agent Router at the local version, copied from the local build over SSH. The npm name `agent-router` belongs to an unrelated package and this repo is private, so it is not installed from npm.
-   - The chosen agent at the pinned compatible version.
-3. `tmux`: use it if present. Otherwise install it only with passwordless `sudo`, or refuse with the command the user should run.
-4. Write `~/.agent-router/host.json` with the installed versions. Rerunning `setup` converges to the same state; a version mismatch is upgraded, not duplicated.
-5. Start the agent in a `tmux` session named `agent-router-<workspace>`, so it survives the SSH connection closing.
-6. With `--workspace ./project`, run the existing `move` after setup.
+Every step is idempotent and journaled. Rerunning `init` after a crash resumes from the journal instead of creating duplicates.
 
-### 2. Agent login on the remote
+1. **Oracle login.** If the `oci` CLI is missing, print the one install command and stop. Otherwise run `oci session authenticate` with a dedicated profile: the user signs in in the browser and gets a session token that expires in at most 60 minutes. The TypeScript SDK reads it through `SessionAuthDetailProvider` (present in `oci-common` 2.148.0). Docs: <https://docs.oracle.com/en-us/iaas/Content/API/SDKDocs/clitoken.htm>.
+2. **Read-only checks.** Reuse the existing inspection in `packages/cloud-readiness`: region subscription, availability domains, A1 and E2.1.Micro limits, and current usage. Missing or unknown data stops `init` (AGENTS.md rule).
+3. **Guardrails.** In a dedicated compartment `agent-router`, create:
+   - a compartment quota that caps compute at the Always Free shape sizes; `oci-guardrails.ts` already requires one;
+   - a budget with an alert at or below $5; `evaluateBudgetAlerts` already requires one.
+   The user sees the full list and confirms once before anything is created.
+4. **Network.** Create one VCN, internet gateway, route table, security list that allows only TCP 22, and public subnet. All of these are free. Every create call carries a retry token.
+5. **SSH key.** Generate an ed25519 key pair in `~/.agent-router/keys/` (0600). Pin the host key on the first connection through cloud-init's reported fingerprint, instead of trusting on first use.
+6. **VM.** Discover the latest Ubuntu 24.04 `aarch64` image. Launch `VM.Standard.A1.Flex` with 2 OCPUs and 12 GB, trying each availability domain. On "Out of host capacity", offer `VM.Standard.E2.1.Micro` (1 GB, x64) or retry later; never pick a paid shape.
+7. **Install.** Over SSH, install Node 24 (pinned SHA-256 values from `cloud-init.ts`), Agent Router (the local build, copied over SSH; the npm name `agent-router` belongs to an unrelated package), Claude Code at the pinned 2.1 version, and `tmux`. Write `~/.agent-router/host.json` with the versions.
+8. **Claude Code login.** Run `claude setup-token` on the laptop, where the browser is. Send the token over SSH stdin to a 0600 file on the VM, and start Claude Code in `tmux` with `CLAUDE_CODE_OAUTH_TOKEN` read from that file, never from a command line. `ANTHROPIC_API_KEY` is an alternative for API-billed users. Docs: <https://code.claude.com/docs/en/authentication>.
+9. **Done.** Print `agent-router connect`. Save the VM's address and key paths locally, so `connect`, `move` and `down` need no arguments.
 
-Default: the user logs in once inside the remote session that `connect` opens, using the agent's own login flow. Agent Router never sees the credential.
+## Other commands
 
-Optional non-interactive login, sent over the SSH session's stdin and never on a command line or in an Agent Router file:
-
-| Agent | Observed locally | Unverified |
-| --- | --- | --- |
-| Codex CLI 0.172.0 | `codex login --with-api-key` and `--with-access-token` read from stdin | Whether a login made on another machine can be reused |
-| Claude Code 2.1.329 | `claude setup-token` creates a long-lived token (subscription required) | How the remote process should be given that token |
-| OpenCode 2.4.2 | `opencode auth login` exists | A non-interactive form |
-
-Each "unverified" item needs a live check before `setup` relies on it.
-
-### 3. `agent-router connect <user@host> [--workspace <name>]`
-
-Runs `ssh -t` and attaches to the agent's `tmux` session. The existing remote-control pairing (`pair`) stays as the alternative for agents that support it.
-
-### 4. `agent-router up --provider <oracle|hetzner>` (after 1–3 work)
-
-Creates the free VM from an existing provider login, waits for SSH, then runs `setup`. It reuses the fail-closed `oci:up` / `hetzner:up` guards, and discovers the compartment, subnet and image instead of asking for IDs. The cloud-init script stays minimal; `setup` is the single install path. Provider sign-up and payment details stay manual.
+- `agent-router connect`: `ssh -t` into the VM and attach to the agent's `tmux` session.
+- `agent-router down`: re-run the Oracle login, then delete the VM, network, budget, quota and compartment, in reverse order, from the journal.
+- `agent-router status`: VM state, versions, and remaining Always Free headroom.
+- `move` keeps working; a VM created by `init` is a valid `move` target.
 
 ## Milestones
 
-1. **`setup --agent none` and `connect`.** Verified against the throwaway SSH server (`ephemeral-sshd.ts`) and the Ubuntu 24.04 container, on x64 and ARM64. `move` to a host prepared by `setup` passes.
-2. **Agents and login.** Each agent installed at its pinned version, started in `tmux`, and resumed after reconnecting. Live login checks for the unverified rows above.
-3. **Quickstart in the README.** From "I have `user@host`" to a running agent in three commands.
-4. **`up --provider`.** The first live run is done by the user in a dedicated compartment or project. Local tests and CI never create cloud resources.
+1. **`connect`, the install step, and the Claude Code login on any SSH host** (`agent-router setup user@host`). Verified against the throwaway SSH server and the Ubuntu 24.04 container. The token step is checked with a real `claude setup-token` token supplied by the user.
+2. **Oracle `init`, `status` and `down`** against SDK fakes. Session-token auth, compartment, quota, budget and network creation, capacity fallback, and resuming from the journal after a crash at every step.
+3. **First live run by the user** in a fresh Always Free account, with `down` afterwards. Local tests and CI never create cloud resources.
+4. **README quickstart:** sign up, `init`, `connect`.
 
 ## Out of scope
 
-- Provider sign-up, payment details, and anything that costs money.
-- A hosted service or a credential proxy.
-- Moving running processes; `move` keeps its current guarantees.
+- Signing up for the cloud account or adding payment details.
+- Other providers (Google Cloud, Hetzner) until Oracle works live.
+- A hosted service or credential proxy.
+- Codex CLI and OpenCode in `init`; they come after Claude Code.
 
-## Open questions
+## Unverified
 
-1. Login default: log in once inside `connect` (proposed), or require an API key up front for a hands-off setup.
-2. Distribution: copy the local build over SSH (proposed), or publish under a scoped npm name.
-3. Root: user-space install with optional passwordless `sudo` for `tmux` (proposed), or require root.
-4. Which agent to support first in milestone 2.
+- That `SessionAuthDetailProvider` works with a token from `oci session authenticate` for every call `init` makes, including budget and quota creation.
+- That a new Always Free account can create budgets and quotas without upgrading to Pay As You Go.
+- That Claude Code 2.1 started in `tmux` picks up `CLAUDE_CODE_OAUTH_TOKEN` for an interactive session, not just `claude -p`.
+- How often A1 capacity is available in a new account's home region.
