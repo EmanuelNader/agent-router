@@ -85,6 +85,7 @@ test('move probes the remote home and prefers its managed Agent Router when no o
   const sshLog = join(root, 'ssh.log');
   const managedRouter = '/home/remote-user/.agent-router/bin/agent-router';
   const managedRouterMarker = join(root, 'managed-router-executable');
+  const invalidHomeMarker = join(root, 'invalid-home');
   await mkdir(fakeBin, { recursive: true });
   const fakeSsh = join(fakeBin, 'ssh');
   await writeFile(
@@ -99,7 +100,10 @@ target="$1"
 shift
 printf '%s\\n' "$*" >> '${sshLog}'
 case "$1" in
-  pwd) printf '%s\\n' '/home/remote-user'; exit 0 ;;
+  pwd)
+    if [ -f '${invalidHomeMarker}' ]; then printf '%s\\n' '/'; else printf '%s\\n' '/home/remote-user'; fi
+    exit 0
+    ;;
   test)
     if [ -f '${managedRouterMarker}' ] && [ "$3" = '${managedRouter}' ]; then exit 0; fi
     exit 1
@@ -156,6 +160,14 @@ esac
     await runMove('managed');
     remoteCalls = (await readFile(sshLog, 'utf8')).trim().split('\n');
     expect(remoteCalls).toContain(`${managedRouter} --version`);
+
+    await writeFile(invalidHomeMarker, '');
+    await writeFile(sshLog, '');
+    await runMove('invalid-home');
+    remoteCalls = (await readFile(sshLog, 'utf8')).trim().split('\n');
+    expect(remoteCalls).toContain('pwd');
+    expect(remoteCalls).toContain('agent-router --version');
+    expect(remoteCalls).not.toContain(`test -x ${managedRouter}`);
   } finally {
     if (previousPath === undefined) delete process.env.PATH;
     else process.env.PATH = previousPath;

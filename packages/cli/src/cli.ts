@@ -725,12 +725,17 @@ export async function runRouterCli(argv: string[], io: RouterCliIo = defaultIo):
       if (!remoteSpool || !remoteWorkspace || remoteRouter === undefined) {
         // Defaults live under the remote login directory, which only the remote host knows.
         const probe = new SshCliTransport({ ...connection, remoteSpoolDirectory: '/var/lib/agent-router/spool' });
-        const home = validateRemotePosixDirectory((await probe.runRemoteCommand(['pwd'])).stdout.trim());
-        remoteSpool ??= path.posix.join(home, '.agent-router', 'spool');
-        remoteWorkspace ??= path.posix.join(home, path.basename(workspace));
+        const homeOutput = (await probe.runRemoteCommand(['pwd'])).stdout.trim();
+        let home: string | undefined;
+        if (!remoteSpool || !remoteWorkspace) {
+          home = validateRemotePosixDirectory(homeOutput);
+          remoteSpool ??= path.posix.join(home, '.agent-router', 'spool');
+          remoteWorkspace ??= path.posix.join(home, path.basename(workspace));
+        }
         if (remoteRouter === undefined) {
-          const managedRouter = path.posix.join(home, '.agent-router', 'bin', 'agent-router');
           try {
+            const routerHome = home ?? validateRemotePosixDirectory(homeOutput);
+            const managedRouter = path.posix.join(routerHome, '.agent-router', 'bin', 'agent-router');
             await probe.runRemoteCommand(['test', '-x', managedRouter]);
             remoteRouter = managedRouter;
           } catch {
