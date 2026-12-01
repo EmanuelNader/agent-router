@@ -477,6 +477,13 @@ export async function setupHost(
   const remoteDir = remoteDirInput ?? validateRemotePosixDirectory(path.posix.join(home, '.agent-router'));
   const remoteWorkspace =
     remoteWorkspaceInput ?? validateRemotePosixDirectory(path.posix.join(home, 'workspace'));
+  if (
+    remoteWorkspace === remoteDir ||
+    remoteWorkspace.startsWith(`${remoteDir}/`) ||
+    remoteDir.startsWith(`${remoteWorkspace}/`)
+  ) {
+    throw new SetupError('SETUP_PATH_OVERLAP', 'remote install directory and workspace must not overlap');
+  }
 
   const installScript = buildRemoteInstallScript({
     remoteDir,

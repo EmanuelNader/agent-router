@@ -142,6 +142,21 @@ test('rejects a remote Agent Router version mismatch', async () => {
 });
 
 test.each([
+  ['/home/setup-user/agent-router', '/home/setup-user/agent-router/workspace'],
+  ['/home/setup-user/agent-router/workspace', '/home/setup-user/agent-router'],
+  ['/home/setup-user/agent-router', '/home/setup-user/agent-router'],
+])('rejects overlapping remote paths %s and %s before mutation', async (remoteDir, remoteWorkspace) => {
+  const transport = new RecordingTransport();
+  await expect(
+    setupHost(
+      { target: 'ubuntu@vps.example', remoteDir, remoteWorkspace },
+      { transport, routerArchive: Buffer.from('archive') },
+    ),
+  ).rejects.toMatchObject({ code: 'SETUP_PATH_OVERLAP' });
+  expect(transport.calls.map(call => call.command)).toEqual([['uname', '-sm'], ['pwd']]);
+});
+
+test.each([
   [{ target: '-oProxyCommand=bad' }, /target/i],
   [{ target: 'ubuntu@vps.example', sessionName: 'bad;name' }, /session/i],
   [{ target: 'ubuntu@vps.example', remoteDir: '/tmp/../escape' }, /remote directory/i],
