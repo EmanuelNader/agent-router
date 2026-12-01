@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { chmod, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { runRouterCli } from '../src/cli.js';
 import { OperationJournal } from '../src/journal.js';
@@ -51,6 +51,38 @@ test('setup refuses agents outside the supported setup scope', async () => {
   expect(await runRouterCli(['setup', 'user@host.example', '--agent', 'opencode'], capture.io)).toBe(1);
   expect(capture.err.join('\n')).toContain('setup supports --agent claude-code or none for now');
   expect(capture.out).toEqual([]);
+});
+
+test('setup requires Claude Code for restart or token-file options', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'router-cli-setup-agent-'));
+  tempDirs.push(root);
+  const tokenFile = join(root, 'claude.token');
+  const fakeBin = join(root, 'bin');
+  const sshLog = join(root, 'ssh.log');
+  await mkdir(fakeBin, { recursive: true });
+  const fakeSsh = join(fakeBin, 'ssh');
+  await writeFile(fakeSsh, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${sshLog}'\nexit 255\n`, { mode: 0o700 });
+  await chmod(fakeSsh, 0o700);
+  await writeFile(tokenFile, 'fixture-claude-token\n', { mode: 0o600 });
+  await chmod(tokenFile, 0o600);
+
+  const previousPath = process.env.PATH;
+  process.env.PATH = `${fakeBin}${previousPath ? `${delimiter}${previousPath}` : ''}`;
+  try {
+    for (const args of [
+      ['setup', 'user@host.example', '--restart'],
+      ['setup', 'user@host.example', '--claude-token-file', tokenFile],
+    ]) {
+      const capture = captureIo();
+      expect(await runRouterCli(args, capture.io)).toBe(1);
+      expect(capture.err.join('\n')).toContain('--claude-token-file and --restart require --agent claude-code');
+      expect(capture.out).toEqual([]);
+    }
+    await expect(readFile(sshLog, 'utf8')).rejects.toThrow();
+  } finally {
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+  }
 });
 
 test('setup rejects Claude token files that are not owner-only', async () => {

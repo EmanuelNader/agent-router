@@ -162,6 +162,20 @@ test('reports an existing session without killing it unless restart is requested
   expect(restartScript.indexOf('kill-session')).toBeLessThan(restartScript.indexOf('new-session'));
 });
 
+test.each([
+  { name: 'Claude token', options: { claudeToken: 'fixture-oauth-token' } },
+  { name: 'restart', options: { restart: true } },
+])('requires Claude Code for $name before making remote calls', async ({ options }) => {
+  const transport = new RecordingTransport();
+  await expect(
+    setupHost(
+      { target: 'ubuntu@vps.example', ...options },
+      { transport, routerArchive: Buffer.from('archive') },
+    ),
+  ).rejects.toThrow('--claude-token-file and --restart require --agent claude-code');
+  expect(transport.calls).toEqual([]);
+});
+
 test.each(['Darwin arm64', 'Linux riscv64'])(
   'rejects unsupported host %s before any changes',
   async unameOutput => {

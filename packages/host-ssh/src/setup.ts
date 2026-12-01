@@ -471,6 +471,9 @@ export async function setupHost(
   if (agent !== 'none' && agent !== 'claude-code') {
     throw new Error('setup supports --agent claude-code or none for now');
   }
+  if (agent !== 'claude-code' && (options.claudeToken !== undefined || options.restart === true)) {
+    throw new Error('--claude-token-file and --restart require --agent claude-code');
+  }
   const sessionName = validateSessionName(options.sessionName ?? DEFAULT_SESSION_NAME);
   const remoteDirInput = options.remoteDir === undefined
     ? undefined

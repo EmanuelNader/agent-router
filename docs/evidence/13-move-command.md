@@ -22,7 +22,7 @@ Recorded 2026-11-22 on Ubuntu Linux `x86_64` (Node 24, `pnpm 12.21.0`). The remo
 | Remote arguments containing shell syntax refused | PASS | `packages/host-ssh/test/move.test.ts` |
 | Without `--remote-router`, the CLI probes the remote home, selects its executable `~/.agent-router/bin/agent-router`, and falls back to `agent-router` on `PATH` otherwise | PASS | `packages/cli/test/move.test.ts` (fake SSH command recorder) |
 
-`pnpm check` on 2026-12-01 (Node 24.22.3, pnpm 12.23.0, Codex CLI 0.172.0 and Claude Code 2.1.329 on `PATH`): 870 passed, 3 skipped (57 test files passed, 3 skipped). The live Codex and Claude Code tests ran in this environment; they skip in CI when those CLIs are absent.
+`pnpm check` on 2026-12-01 (Node 24.22.3, pnpm 12.23.0, Codex CLI 0.172.0 and Claude Code 2.1.329 on `PATH`): 873 passed, 3 skipped (57 test files passed, 3 skipped). The live Codex and Claude Code tests ran in this environment; they skip in CI when those CLIs are absent.
 
 ## Not established
 
