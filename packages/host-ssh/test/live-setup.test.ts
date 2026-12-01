@@ -35,6 +35,9 @@ test.skipIf(!liveSetupEnabled)(
     root = await mkdtemp(join(tmpdir(), 'router-live-setup-'));
     const isolatedHome = join(root, 'claude-home');
     await mkdir(isolatedHome, { recursive: true, mode: 0o700 });
+    for (const startupFile of ['.profile', '.bash_profile', '.bashrc']) {
+      await writeFile(join(isolatedHome, startupFile), 'PATH=/usr/bin:/bin\nexport PATH\n');
+    }
     sshd = await startEphemeralSshd(join(root, 'sshd'), {
       environment: {
         HOME: isolatedHome,
@@ -43,6 +46,7 @@ test.skipIf(!liveSetupEnabled)(
         XDG_DATA_HOME: join(isolatedHome, '.local', 'share'),
         XDG_CACHE_HOME: join(isolatedHome, '.cache'),
         XDG_STATE_HOME: join(isolatedHome, '.local', 'state'),
+        PATH: '/usr/bin:/bin',
       },
     });
     const target = `${sshd.username}@127.0.0.1`;
@@ -68,6 +72,8 @@ test.skipIf(!liveSetupEnabled)(
       timeoutMs: 15 * 60_000,
     });
     expect((await transport.runRemoteCommand(['printenv', 'HOME'])).stdout.trim()).toBe(isolatedHome);
+    expect((await transport.runRemoteCommand(['printenv', 'PATH'])).stdout.trim()).toBe('/usr/bin:/bin');
+    await expect(transport.runRemoteCommand(['command', '-v', 'node'])).rejects.toThrow();
 
     const firstSetup = await setupHost(setupOptions);
     expect(firstSetup.sessionState).toBe('started');
