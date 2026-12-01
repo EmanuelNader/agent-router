@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, test } from 'vitest';
 import type { PendingInboxItem } from '../src/client.js';
-import { startIsolatedServer } from '../src/server.js';
+import { OPENCODE_VERSION, startIsolatedServer } from '../src/server.js';
 
 /** OpenAI-compatible chat endpoint on loopback that records each request and streams a fixed reply. */
 async function startStubModel() {
@@ -33,7 +33,7 @@ async function startStubModel() {
   };
 }
 
-async function startServerWithStubModel(workspace: string, state: string, modelUrl: string) {
+async function startServerWithStubModel(workspace: string, state: string, modelUrl: string, binary?: string) {
   await mkdir(join(state, 'config'), { recursive: true, mode: 0o700 });
   await writeFile(join(state, 'config', 'opencode.json'), JSON.stringify({
     model: 'stub/echo',
@@ -42,10 +42,11 @@ async function startServerWithStubModel(workspace: string, state: string, modelU
       settings: { apiKey: 'none', baseURL: modelUrl }, models: { echo: { name: 'Echo' } },
     } },
   }));
-  return startIsolatedServer(workspace, state);
+  return startIsolatedServer(workspace, state, binary);
 }
 
-test('OpenCode 2.3.2 delivers re-admitted inbox prompts to the model once the destination session resumes', async () => {
+const sourceBinary = process.env.AGENT_ROUTER_SOURCE_OPENCODE;
+test(`OpenCode ${sourceBinary ? 'source binary' : OPENCODE_VERSION} delivers re-admitted inbox prompts to the model once the destination session resumes`, async () => {
   const root = await mkdtemp(join(tmpdir(), 'agent-router-inbox-delivery-'));
   const model = await startStubModel();
   const servers: { stop(): Promise<void> }[] = [];
@@ -55,7 +56,7 @@ test('OpenCode 2.3.2 delivers re-admitted inbox prompts to the model once the de
     await cp(resolve('fixtures/workspace'), sourceWorkspace, { recursive: true });
     await cp(sourceWorkspace, targetWorkspace, { recursive: true });
 
-    const source = await startServerWithStubModel(sourceWorkspace, join(root, 'source-agent'), model.baseUrl);
+    const source = await startServerWithStubModel(sourceWorkspace, join(root, 'source-agent'), model.baseUrl, sourceBinary);
     servers.push(source);
     const sessionId = await source.client.createSession(sourceWorkspace, 'Inbox delivery fixture');
     await source.client.runShellCommand(sessionId, "printf 'shell fixture\\n'");
