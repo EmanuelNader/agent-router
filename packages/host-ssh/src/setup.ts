@@ -439,6 +439,11 @@ function parseSessionState(output: string): 'started' | 'already-running' {
   return match[1] as 'started' | 'already-running';
 }
 
+function quotePosixArgument(value: string): string {
+  if (/^[A-Za-z0-9@%+=:,./_-]+$/.test(value)) return value;
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
 function connectCommand(
   target: string,
   remoteDirWasSpecified: boolean,
@@ -454,7 +459,7 @@ function connectCommand(
     ...(options.identityFile !== undefined ? ['--identity-file', options.identityFile] : []),
     ...(options.knownHostsFile !== undefined ? ['--known-hosts-file', options.knownHostsFile] : []),
   ];
-  return ['agent-router', 'connect', target, ...flags].join(' ');
+  return ['agent-router', 'connect', target, ...flags].map(quotePosixArgument).join(' ');
 }
 
 export async function setupHost(

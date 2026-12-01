@@ -113,6 +113,14 @@ test('setup sends commands in order, keeps the token on write-secret stdin, and 
   expect(transport.calls[9]?.input?.toString('utf8')).toContain('"schema":1');
 }, 20_000);
 
+test('shell-quotes IPv6 targets and identity paths in the printed connect command', async () => {
+  const result = await setupHost(
+    { target: 'user@[::1]', identityFile: "/tmp/O'Brien identity" },
+    { transport: new RecordingTransport(), routerArchive: Buffer.from('archive') },
+  );
+  expect(result.connect).toBe("agent-router connect 'user@[::1]' --identity-file '/tmp/O'\\''Brien identity'");
+});
+
 test.each([
   { options: { agent: 'none' as const }, name: 'agent none' },
   { options: { agent: 'claude-code' as const, noStart: true }, name: '--no-start' },
