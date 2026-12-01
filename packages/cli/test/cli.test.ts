@@ -46,6 +46,32 @@ function captureIo() {
   };
 }
 
+test('setup refuses agents outside the supported setup scope', async () => {
+  const capture = captureIo();
+  expect(await runRouterCli(['setup', 'user@host.example', '--agent', 'opencode'], capture.io)).toBe(1);
+  expect(capture.err.join('\n')).toContain('setup supports --agent claude-code or none for now');
+  expect(capture.out).toEqual([]);
+});
+
+test('setup rejects Claude token files that are not owner-only', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'router-cli-setup-token-'));
+  tempDirs.push(root);
+  const tokenFile = join(root, 'claude.token');
+  await writeFile(tokenFile, 'fixture-claude-token\n', { mode: 0o644 });
+  await chmod(tokenFile, 0o644);
+
+  const capture = captureIo();
+  expect(
+    await runRouterCli(
+      ['setup', 'user@host.example', '--claude-token-file', tokenFile],
+      capture.io,
+    ),
+  ).toBe(1);
+  expect(capture.err.join('\n')).toMatch(/owner-only|0600/i);
+  expect(capture.err.join('\n')).not.toContain('fixture-claude-token');
+  expect(capture.out).toEqual([]);
+});
+
 test('router CLI checkpoints and restores a workspace with an owner-only key file and records journal status', async () => {
   const root = await mkdtemp(join(tmpdir(), 'router-cli-test-'));
   tempDirs.push(root);

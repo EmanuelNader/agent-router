@@ -20,8 +20,9 @@ Recorded 2026-11-22 on Ubuntu Linux `x86_64` (Node 24, `pnpm 12.21.0`). The remo
 | `--stop-source-pid` stops a running Codex CLI 0.171.0 `app-server` that holds a thread with one shell turn; the process is gone and the installed Codex resumes the thread at the remote path (added 2026-11-23; skipped without a supported Codex CLI, as in CI) | PASS | `packages/cli/test/move.test.ts` |
 | `--stop-source-pid` stops a running Claude Code 2.1.329 process (`claude mcp serve`, no credentials) with SIGTERM; planted history arrives rewritten for the remote path (added 2026-11-23; skipped without Claude Code, as in CI) | PASS | `packages/cli/test/move.test.ts` |
 | Remote arguments containing shell syntax refused | PASS | `packages/host-ssh/test/move.test.ts` |
+| Without `--remote-router`, the CLI probes the remote home, selects its executable `~/.agent-router/bin/agent-router`, and falls back to `agent-router` on `PATH` otherwise | PASS | `packages/cli/test/move.test.ts` (fake SSH command recorder) |
 
-`pnpm check` on 2026-11-30 (Node 24.22.3, pnpm 12.23.0, Codex CLI 0.171.0 and Claude Code 2.1.329 on `PATH`): 850 passed, 2 skipped (56 test files passed, 2 skipped). The live Codex and Claude Code tests ran in this environment; they skip in CI when those CLIs are absent.
+`pnpm check` on 2026-12-01 (Node 24.22.3, pnpm 12.23.0, Codex CLI 0.172.0 and Claude Code 2.1.329 on `PATH`): 863 passed, 3 skipped (57 test files passed, 3 skipped). The live Codex and Claude Code tests ran in this environment; they skip in CI when those CLIs are absent.
 
 ## Not established
 

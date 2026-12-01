@@ -46,6 +46,18 @@
     },
     {
       "customType": "regex",
+      "description": "Claude Code version installed on SSH hosts by setup",
+      "managerFilePatterns": [
+        "/^packages/agent-claude-code/src/adapter\\.ts$/"
+      ],
+      "matchStrings": [
+        "CLAUDE_CODE_SETUP_VERSION = '(?<currentValue>\\d+\\.\\d+\\.\\d+)'"
+      ],
+      "depNameTemplate": "@anthropic-ai/claude-code",
+      "datasourceTemplate": "npm"
+    },
+    {
+      "customType": "regex",
       "description": "pnpm installed by CI must match packageManager",
       "managerFilePatterns": [
         "/^\\.github/workflows/.+\\.ya?ml$/"

@@ -80,9 +80,18 @@ async function waitForSshBanner(port: number, proc: ChildProcess, getLogs: () =>
   throw new Error(`Timed out waiting for ephemeral sshd banner: ${getLogs()}`);
 }
 
-export async function startEphemeralSshd(stateDirectory: string): Promise<EphemeralSshd> {
+export async function startEphemeralSshd(
+  stateDirectory: string,
+  options: { environment?: Readonly<Record<string, string>> } = {},
+): Promise<EphemeralSshd> {
   const sshdBinary = findSshdBinary();
   if (!sshdBinary) throw new Error('Local sshd binary not available');
+  const setEnvLines = Object.entries(options.environment ?? {}).map(([name, value]) => {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || !/^[A-Za-z0-9_./:-]+$/.test(value)) {
+      throw new Error('Invalid environment variable for ephemeral sshd');
+    }
+    return `SetEnv ${name}=${value}`;
+  });
 
   const dir = path.resolve(stateDirectory);
   await mkdir(dir, { recursive: true, mode: 0o700 });
@@ -125,6 +134,7 @@ export async function startEphemeralSshd(stateDirectory: string): Promise<Epheme
     'PermitRootLogin no',
     // StrictModes rejects key files below a world-writable ancestor such as Linux /tmp.
     'StrictModes no',
+    ...setEnvLines,
     `AllowUsers ${username}`,
     `Subsystem sftp ${sftpSubsystem}`,
     '',

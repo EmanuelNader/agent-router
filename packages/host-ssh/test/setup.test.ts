@@ -1,0 +1,248 @@
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { afterEach, expect, test } from 'vitest';
+import {
+  buildRemoteInstallScript,
+  setupHost,
+  type RemoteInstallScriptParams,
+  type SetupHostOptions,
+  type SetupRemoteTransport,
+} from '../src/setup.js';
+
+interface RecordedCall {
+  command: string[];
+  input?: Buffer;
+}
+
+class RecordingTransport implements SetupRemoteTransport {
+  readonly calls: RecordedCall[] = [];
+
+  constructor(
+    readonly unameOutput = 'Linux x86_64',
+    readonly home = '/home/setup-user',
+    readonly routerVersion = '1.0.0',
+    readonly installOutput = 'AGENT_ROUTER_SETUP_OK\n',
+  ) {}
+
+  async runRemoteCommand(command: string[], input?: Buffer): Promise<{ stdout: string }> {
+    this.calls.push({
+      command: [...command],
+      ...(input !== undefined ? { input: Buffer.from(input) } : {}),
+    });
+    if (command[0] === 'uname') return { stdout: `${this.unameOutput}\n` };
+    if (command[0] === 'pwd') return { stdout: `${this.home}\n` };
+    if (command[0] === 'sh' && input?.toString('utf8').includes('AGENT_ROUTER_SETUP_OK')) {
+      return { stdout: this.installOutput };
+    }
+    if (command.at(-1) === '--version' && command[0]?.endsWith('/bin/agent-router')) {
+      return { stdout: `${this.routerVersion}\n` };
+    }
+    return { stdout: '' };
+  }
+}
+
+function commandAvailable(command: string, args: string[]): boolean {
+  try {
+    execFileSync(command, args, { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const tempDirs: string[] = [];
+afterEach(async () => {
+  await Promise.all(tempDirs.splice(0).map(dir => rm(dir, { recursive: true, force: true })));
+});
+
+test('setup sends commands in order, keeps the token on write-secret stdin, and omits it from output', async () => {
+  const transport = new RecordingTransport();
+  const token = 'test-oauth-token-that-must-not-leak';
+  const archive = Buffer.from('router-tarball-fixture');
+  const result = await setupHost(
+    {
+      target: 'ubuntu@vps.example',
+      agent: 'claude-code',
+      claudeToken: token,
+    },
+    { transport, routerArchive: archive },
+  );
+  const remoteDir = '/home/setup-user/.agent-router';
+  const routerTmp = `${remoteDir}/router.tmp`;
+
+  expect(transport.calls.map(call => call.command)).toEqual([
+    ['uname', '-sm'],
+    ['pwd'],
+    ['sh', '-s'],
+    ['rm', '-rf', routerTmp],
+    ['mkdir', '-p', routerTmp],
+    ['tar', '-xzf', '-', '-C', routerTmp],
+    ['sh', '-s'],
+    [`${remoteDir}/bin/agent-router`, '--version'],
+    [`${remoteDir}/bin/write-secret`, 'claude-oauth-token'],
+    ['sh', '-s'],
+    ['sh', '-s'],
+  ]);
+  expect(transport.calls[5]?.input).toEqual(archive);
+  const tokenCall = transport.calls[8]!;
+  expect(tokenCall.input?.toString('utf8')).toBe(token);
+  expect(transport.calls.filter(call => call.input?.includes(Buffer.from(token)))).toEqual([tokenCall]);
+  expect(transport.calls.map(call => call.command.join(' ')).join('\n')).not.toContain(token);
+  expect(JSON.stringify(result)).not.toContain(token);
+  expect(result).toMatchObject({
+    target: 'ubuntu@vps.example',
+    remoteDir,
+    remoteWorkspace: '/home/setup-user/workspace',
+    routerVersion: '1.0.0',
+    agent: { kind: 'claude-code', version: '2.1.329' },
+    session: 'agent-router-claude-code',
+    tokenInstalled: true,
+    connect: 'agent-router connect ubuntu@vps.example',
+  });
+  expect(transport.calls[2]?.input?.toString('utf8')).toContain('set -eu');
+  expect(transport.calls[9]?.input?.toString('utf8')).toContain('"schema":1');
+}, 20_000);
+
+test.each(['Darwin arm64', 'Linux riscv64'])(
+  'rejects unsupported host %s before any changes',
+  async unameOutput => {
+    const transport = new RecordingTransport(unameOutput);
+    await expect(
+      setupHost({ target: 'ubuntu@vps.example' }, { transport, routerArchive: Buffer.from('archive') }),
+    ).rejects.toMatchObject({ code: 'SETUP_UNSUPPORTED_HOST' });
+    expect(transport.calls.map(call => call.command)).toEqual([['uname', '-sm']]);
+  },
+);
+
+test('parses a handled install failure from the script last line', async () => {
+  const transport = new RecordingTransport(
+    'Linux x86_64',
+    '/home/setup-user',
+    '1.0.0',
+    'noise from package manager\nAGENT_ROUTER_SETUP_FAIL SETUP_TMUX_MISSING install tmux with sudo apt-get install -y tmux\n',
+  );
+  await expect(
+    setupHost({ target: 'ubuntu@vps.example' }, { transport, routerArchive: Buffer.from('archive') }),
+  ).rejects.toMatchObject({
+    code: 'SETUP_TMUX_MISSING',
+    message: expect.stringContaining('install tmux with sudo apt-get install -y tmux'),
+  });
+});
+
+test('rejects a remote Agent Router version mismatch', async () => {
+  const transport = new RecordingTransport('Linux x86_64', '/home/setup-user', '9.9.9');
+  await expect(
+    setupHost({ target: 'ubuntu@vps.example' }, { transport, routerArchive: Buffer.from('archive') }),
+  ).rejects.toMatchObject({ code: 'SETUP_ROUTER_VERSION_MISMATCH' });
+});
+
+test.each([
+  [{ target: '-oProxyCommand=bad' }, /target/i],
+  [{ target: 'ubuntu@vps.example', sessionName: 'bad;name' }, /session/i],
+  [{ target: 'ubuntu@vps.example', remoteDir: '/tmp/../escape' }, /remote directory/i],
+])('rejects invalid setup input before any remote call', async (options, message) => {
+  const transport = new RecordingTransport();
+  await expect(
+    setupHost(options as SetupHostOptions, { transport, routerArchive: Buffer.from('archive') }),
+  ).rejects.toThrow(message);
+  expect(transport.calls).toEqual([]);
+});
+
+test.runIf(commandAvailable('tmux', ['-V']) && commandAvailable('xz', ['--version']))(
+  'installs from a local Node archive, creates secure helpers, skips a rerun, and rejects a bad checksum',
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'router-setup-script-'));
+    tempDirs.push(root);
+    const archiveRoot = join(root, 'node-dist');
+    const nodeDir = 'node-v24.18.1-linux-x64';
+    const binDir = join(archiveRoot, nodeDir, 'bin');
+    await mkdir(binDir, { recursive: true });
+    await writeFile(
+      join(binDir, 'node'),
+      `#!/bin/sh
+if [ "\${1-}" = "--version" ]; then printf '%s\\n' 'v24.18.1'; fi
+`,
+      { mode: 0o700 },
+    );
+    await chmod(join(binDir, 'node'), 0o700);
+    await writeFile(
+      join(binDir, 'npm'),
+      `#!/bin/sh
+set -eu
+prefix=
+expect_prefix=0
+version=
+for arg do
+  if [ "$expect_prefix" -eq 1 ]; then prefix="$arg"; expect_prefix=0; continue; fi
+  case "$arg" in
+    --prefix) expect_prefix=1 ;;
+    pnpm@*) version="\${arg#pnpm@}" ;;
+  esac
+done
+mkdir -p "$prefix/bin"
+printf '%s\\n' '#!/bin/sh' "printf '%s\\\\n' '$version'" > "$prefix/bin/pnpm"
+chmod 0700 "$prefix/bin/pnpm"
+`,
+      { mode: 0o700 },
+    );
+    await chmod(join(binDir, 'npm'), 0o700);
+    const archivePath = join(archiveRoot, `${nodeDir}.tar.xz`);
+    execFileSync('tar', ['-cJf', archivePath, '-C', archiveRoot, nodeDir]);
+    const nodeSha256 = createHash('sha256').update(await readFile(archivePath)).digest('hex');
+    const remoteDir = join(root, 'remote-agent-router');
+    const remoteWorkspace = join(root, 'remote-workspace');
+    const baseParams: RemoteInstallScriptParams = {
+      remoteDir,
+      remoteWorkspace,
+      nodeVersion: '24.18.1',
+      nodeArch: 'x64',
+      nodeSha256,
+      nodeBaseUrl: pathToFileURL(archiveRoot).href,
+      pnpmVersion: '12.23.0',
+      agent: 'none',
+      claudeVersion: '2.1.329',
+      sessionName: 'agent-router-claude-code',
+    };
+    const runScript = (params: RemoteInstallScriptParams) =>
+      execFileSync('sh', ['-s'], {
+        input: Buffer.from(buildRemoteInstallScript(params)),
+        encoding: 'utf8',
+      });
+
+    expect(runScript(baseParams).trimEnd().split('\n').at(-1)).toBe('AGENT_ROUTER_SETUP_OK');
+    for (const helper of ['agent-router', 'write-secret', 'claude-session', 'attach']) {
+      expect((await stat(join(remoteDir, 'bin', helper))).mode & 0o777).toBe(0o700);
+    }
+
+    const writeSecret = join(remoteDir, 'bin', 'write-secret');
+    execFileSync(writeSecret, ['fixture-token'], { input: Buffer.from('secret-content\n') });
+    expect(await readFile(join(remoteDir, 'secrets', 'fixture-token'), 'utf8')).toBe('secret-content\n');
+    expect((await stat(join(remoteDir, 'secrets', 'fixture-token'))).mode & 0o777).toBe(0o600);
+    expect(() =>
+      execFileSync(writeSecret, ['empty-token'], {
+        input: Buffer.alloc(0),
+        stdio: ['pipe', 'ignore', 'ignore'],
+      }),
+    ).toThrow();
+    expect(existsSync(join(remoteDir, 'secrets', 'empty-token'))).toBe(false);
+
+    const badChecksumParams = {
+      ...baseParams,
+      remoteDir: join(root, 'bad-checksum-root'),
+      remoteWorkspace: join(root, 'bad-checksum-workspace'),
+      nodeSha256: '0'.repeat(64),
+    };
+    const checksumOutput = runScript(badChecksumParams);
+    expect(checksumOutput.trimEnd().split('\n').at(-1)).toMatch(
+      /^AGENT_ROUTER_SETUP_FAIL SETUP_NODE_CHECKSUM /,
+    );
+
+    await rm(archivePath);
+    expect(runScript(baseParams).trimEnd().split('\n').at(-1)).toBe('AGENT_ROUTER_SETUP_OK');
+  },
+);

@@ -11,6 +11,10 @@ const semverPattern = /^\d+\.\d+\.\d+$/;
 const NODE_VERSION = '24.18.1';
 const NODE_ARM64_SHA256 = '7201e3a09dc825bac57867c81913e2b8f0ef87d04cb9082af4cda82f6ff3d88c';
 const NODE_X64_SHA256 = 'd6c664df3f3f61458e8c277585571328522d705166723a7c7823a9253a4d15a0';
+export const NODE_RUNTIME = {
+  version: NODE_VERSION,
+  sha256: { arm64: NODE_ARM64_SHA256, x64: NODE_X64_SHA256 },
+} as const;
 
 export function validateSshPublicKey(key: string): string {
   const trimmed = key.trim();
