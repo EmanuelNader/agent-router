@@ -186,11 +186,11 @@ importers:
   .:
     dependencies:
       '@aws-sdk/client-freetier':
-        specifier: 3.1178.0
-        version: 3.1178.0
+        specifier: 3.1179.0
+        version: 3.1179.0
       '@aws-sdk/client-sts':
-        specifier: 3.1178.0
-        version: 3.1178.0
+        specifier: 3.1179.0
+        version: 3.1179.0
       jsonc-parser:
         specifier: 3.3.1
         version: 3.3.1
@@ -222,12 +222,12 @@ importers:
 
 packages:
 
-  '@aws-sdk/client-freetier@3.1178.0':
-    resolution: {integrity: sha512-zuzctWijEJe3AhTJVOUByofF6h4z4Se1jNa/GKZHUwNZMlWiteXR4Awuafm+dl/lmxqaqxCExNgJFttVQW6THg==}
+  '@aws-sdk/client-freetier@3.1179.0':
+    resolution: {integrity: sha512-rFKwWKnmm0DPfZ6n3rLz3cr0naiDASWilLBUeZoz4nXPiNgLIcEN7X0PT4PVEp8EjOC9XEMu5d1Gv8bumLyOUA==}
     engines: {node: '>=20.0.0'}
 
-  '@aws-sdk/client-sts@3.1178.0':
-    resolution: {integrity: sha512-ib0fgXoo/+4Dykr2oEtofsjDqS6LYDx9jwwGY6irXZjwSoLBlRwpDI8pQ0i/tMZXlEtnpERNPdB9/qskAFfyDQ==}
+  '@aws-sdk/client-sts@3.1179.0':
+    resolution: {integrity: sha512-TlYlyuxqW1QUfsTQ4z1+YfSaUcOrMVDLYnqqM4VjXdGS/xLxXRnaEFEJrogpp0ooPj8AGfNSKDkDoa4cxgHU7Q==}
     engines: {node: '>=20.0.0'}
 
   '@aws-sdk/core@3.981.2':
@@ -1786,7 +1786,7 @@ packages:
 
 snapshots:
 
-  '@aws-sdk/client-freetier@3.1178.0':
+  '@aws-sdk/client-freetier@3.1179.0':
     dependencies:
       '@aws-sdk/core': 3.981.2
       '@aws-sdk/credential-provider-node': 3.972.99
@@ -1797,7 +1797,7 @@ snapshots:
       '@smithy/types': 4.20.0
       tslib: 2.9.1
 
-  '@aws-sdk/client-sts@3.1178.0':
+  '@aws-sdk/client-sts@3.1179.0':
     dependencies:
       '@aws-sdk/core': 3.981.2
       '@aws-sdk/credential-provider-node': 3.972.99
