@@ -101,7 +101,7 @@ Local journal, Tailscale peers, pairing, checkpoints & handoffs:
   restore                 --checkpoint chk_<hex> --target <dir> --store <dir> (--key-file <0600-path> | --key-stdin) [--agent <none|opencode|codex-cli|claude-code>] [--opencode-url <url> --opencode-password-file <0600-path>] [--codex-home <dir>] [--claude-config-dir <dir>]
   handoff                 --workspace <dir> --target-workspace <dir> (--ssh-target <user@host> | --codespace <name>) --remote-spool <posix-dir> --key-file <0600-path> [--agent <none|opencode|codex-cli|claude-code>]
   move                    <workspace> <user@host> --key-file <0600-path> [--remote-workspace <posix-dir>] [--remote-spool <posix-dir>] [--remote-router <command>] [--agent <none|opencode|codex-cli|claude-code>] [--target-codex-home <posix-dir>] [--target-claude-config-dir <posix-dir>] [--target-opencode-url <url> --target-opencode-password-file <posix-path>] [--ssh-port <p>] [--identity-file <path>] [--known-hosts-file <path>] [--stop-source-pid <pid>] [--remove-source]
-  setup                   <user@host> [--agent <none|claude-code>] [--claude-token-file <0600-path>] [--remote-dir <posix-dir>] [--remote-workspace <posix-dir>] [--session-name <name>] [--no-start] [--ssh-port <p>] [--identity-file <path>] [--known-hosts-file <path>]
+  setup                   <user@host> [--agent <none|claude-code>] [--claude-token-file <0600-path>] [--remote-dir <posix-dir>] [--remote-workspace <posix-dir>] [--session-name <name>] [--no-start] [--restart] [--ssh-port <p>] [--identity-file <path>] [--known-hosts-file <path>]
   connect                 <user@host> [--remote-dir <posix-dir>] [--session-name <name>] [--ssh-port <p>] [--identity-file <path>] [--known-hosts-file <path>]
   prune                   --store <dir> --keep-last <int> [--journal-dir .work/router-journal]
   mcp:doctor              --workspace <dir>
@@ -230,6 +230,7 @@ export async function runRouterCli(argv: string[], io: RouterCliIo = defaultIo):
         'remote-router': { type: 'string' },
         'claude-token-file': { type: 'string' },
         'no-start': { type: 'boolean' },
+        restart: { type: 'boolean' },
         'remove-source': { type: 'boolean' },
         'stop-source-pid': { type: 'string' },
         'key-stdin': { type: 'boolean' },
@@ -652,6 +653,7 @@ export async function runRouterCli(argv: string[], io: RouterCliIo = defaultIo):
         ...(values['remote-workspace'] !== undefined ? { remoteWorkspace: values['remote-workspace'] } : {}),
         ...(values['session-name'] !== undefined ? { sessionName: values['session-name'] } : {}),
         noStart: values['no-start'] === true,
+        restart: values.restart === true,
         ...(values['ssh-port'] !== undefined ? { port: Number(values['ssh-port']) } : {}),
         ...(values['identity-file'] !== undefined ? { identityFile: path.resolve(values['identity-file']) } : {}),
         ...(values['known-hosts-file'] !== undefined

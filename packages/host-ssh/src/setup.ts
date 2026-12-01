@@ -30,6 +30,7 @@ export interface SetupHostOptions {
   sessionName?: string;
   claudeToken?: string;
   noStart?: boolean;
+  restart?: boolean;
   port?: number;
   identityFile?: string;
   knownHostsFile?: string;
@@ -49,6 +50,7 @@ export interface SetupHostResult {
   nodeVersion: string;
   agent: { kind: 'claude-code'; version: string } | null;
   session: string;
+  sessionState: 'started' | 'already-running' | 'not-started';
   tokenInstalled: boolean;
   connect: string;
 }
@@ -413,17 +415,28 @@ function setupScriptForHostMetadata(
   );
 }
 
-function setupStartScript(remoteDir: string, remoteWorkspace: string, sessionName: string): Buffer {
-  return Buffer.from(
-    [
-      'set -eu',
-      `if tmux -L agent-router has-session -t '${sessionName}' >/dev/null 2>&1; then`,
-      '  exit 0',
-      'fi',
-      `tmux -L agent-router new-session -d -s '${sessionName}' -c '${remoteWorkspace}' '${remoteDir}/bin/claude-session'`,
-      '',
-    ].join('\n'),
-  );
+function setupStartScript(remoteDir: string, remoteWorkspace: string, sessionName: string, restart: boolean): Buffer {
+  const existingSession = restart
+    ? [`  tmux -L agent-router kill-session -t '${sessionName}'`]
+    : [`  printf '%s\\n' 'AGENT_ROUTER_SESSION already-running'`, '  exit 0'];
+  return Buffer.from([
+    'set -eu',
+    `if tmux -L agent-router has-session -t '${sessionName}' >/dev/null 2>&1; then`,
+    ...existingSession,
+    'fi',
+    `tmux -L agent-router new-session -d -s '${sessionName}' -c '${remoteWorkspace}' '${remoteDir}/bin/claude-session'`,
+    `printf '%s\\n' 'AGENT_ROUTER_SESSION started'`,
+    '',
+  ].join('\n'));
+}
+
+function parseSessionState(output: string): 'started' | 'already-running' {
+  const lastLine = output.trimEnd().split(/\r?\n/).at(-1);
+  const match = /^AGENT_ROUTER_SESSION (started|already-running)$/.exec(lastLine ?? '');
+  if (!match) {
+    throw new SetupError('SETUP_SCRIPT_FAILED', 'remote setup session script did not report session state');
+  }
+  return match[1] as 'started' | 'already-running';
 }
 
 function connectCommand(
@@ -542,9 +555,18 @@ export async function setupHost(
   };
   await runRemote(transport, ['sh', '-s'], setupScriptForHostMetadata(remoteDir, metadata));
 
-  if (agent === 'claude-code' && options.noStart !== true) {
-    await runRemote(transport, ['sh', '-s'], setupStartScript(remoteDir, remoteWorkspace, sessionName));
-  }
+  const sessionState =
+    agent === 'claude-code' && options.noStart !== true
+      ? parseSessionState(
+          (
+            await runRemote(
+              transport,
+              ['sh', '-s'],
+              setupStartScript(remoteDir, remoteWorkspace, sessionName, options.restart === true),
+            )
+          ).stdout,
+        )
+      : 'not-started';
 
   return {
     target,
@@ -554,6 +576,7 @@ export async function setupHost(
     nodeVersion: NODE_RUNTIME.version,
     agent: agentInfo,
     session: sessionName,
+    sessionState,
     tokenInstalled: claudeToken !== undefined,
     connect: connectCommand(
       target,

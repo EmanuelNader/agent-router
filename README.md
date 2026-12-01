@@ -72,7 +72,7 @@ agent-router setup user@host --agent claude-code
 agent-router connect user@host
 ```
 
-Setup defaults to `~/.agent-router` and `~/workspace` on the host. Use the same `--ssh-port`, `--identity-file`, and `--known-hosts-file` options on both commands when needed. See [setup evidence](docs/evidence/16-setup-command.md) for the observed checks and limitations.
+Setup defaults to `~/.agent-router` and `~/workspace` on the host. Rerun setup with `--restart` to apply a new token or workspace to a running session. Use the same `--ssh-port`, `--identity-file`, and `--known-hosts-file` options on both commands when needed. See [setup evidence](docs/evidence/16-setup-command.md) for the observed checks and limitations.
 
 ## Optional cloud inspection
 

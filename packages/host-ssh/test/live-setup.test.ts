@@ -70,6 +70,7 @@ test.skipIf(!liveSetupEnabled)(
     expect((await transport.runRemoteCommand(['printenv', 'HOME'])).stdout.trim()).toBe(isolatedHome);
 
     const firstSetup = await setupHost(setupOptions);
+    expect(firstSetup.sessionState).toBe('started');
     expect(firstSetup.routerVersion).toBe(ROUTER_CLI_VERSION);
     expect((await transport.runRemoteCommand([`${remoteDir}/bin/agent-router`, '--version'])).stdout.trim()).toBe(
       ROUTER_CLI_VERSION,
@@ -96,8 +97,9 @@ test.skipIf(!liveSetupEnabled)(
     expect((await transport.runRemoteCommand(['stat', '-c', '%a', `${remoteDir}/host.json`])).stdout.trim()).toBe('600');
 
     const rerunStartedAt = Date.now();
-    await setupHost(setupOptions);
+    const rerun = await setupHost(setupOptions);
     const rerunDurationMs = Date.now() - rerunStartedAt;
+    expect(rerun.sessionState).toBe('already-running');
     expect(rerunDurationMs).toBeLessThan(120_000);
     const sessions = (await transport.runRemoteCommand(['tmux', '-L', 'agent-router', 'list-sessions'])).stdout
       .trim()

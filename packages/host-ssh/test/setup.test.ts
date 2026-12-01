@@ -27,6 +27,7 @@ class RecordingTransport implements SetupRemoteTransport {
     readonly home = '/home/setup-user',
     readonly routerVersion = '1.0.0',
     readonly installOutput = 'AGENT_ROUTER_SETUP_OK\n',
+    readonly sessionOutput = 'AGENT_ROUTER_SESSION started\n',
   ) {}
 
   async runRemoteCommand(command: string[], input?: Buffer): Promise<{ stdout: string }> {
@@ -38,6 +39,9 @@ class RecordingTransport implements SetupRemoteTransport {
     if (command[0] === 'pwd') return { stdout: `${this.home}\n` };
     if (command[0] === 'sh' && input?.toString('utf8').includes('AGENT_ROUTER_SETUP_OK')) {
       return { stdout: this.installOutput };
+    }
+    if (command[0] === 'sh' && input?.toString('utf8').includes('AGENT_ROUTER_SESSION')) {
+      return { stdout: this.sessionOutput };
     }
     if (command.at(-1) === '--version' && command[0]?.endsWith('/bin/agent-router')) {
       return { stdout: `${this.routerVersion}\n` };
@@ -102,11 +106,53 @@ test('setup sends commands in order, keeps the token on write-secret stdin, and 
     agent: { kind: 'claude-code', version: '2.1.329' },
     session: 'agent-router-claude-code',
     tokenInstalled: true,
+    sessionState: 'started',
     connect: 'agent-router connect ubuntu@vps.example',
   });
   expect(transport.calls[2]?.input?.toString('utf8')).toContain('set -eu');
   expect(transport.calls[9]?.input?.toString('utf8')).toContain('"schema":1');
 }, 20_000);
+
+test.each([
+  { options: { agent: 'none' as const }, name: 'agent none' },
+  { options: { agent: 'claude-code' as const, noStart: true }, name: '--no-start' },
+])('reports not-started when setup uses $name', async ({ options }) => {
+  const transport = new RecordingTransport();
+  const result = await setupHost(
+    { target: 'ubuntu@vps.example', ...options },
+    { transport, routerArchive: Buffer.from('archive') },
+  );
+  expect(result.sessionState).toBe('not-started');
+  expect(transport.calls.some(call => call.input?.toString('utf8').includes('AGENT_ROUTER_SESSION'))).toBe(false);
+});
+
+test('reports an existing session without killing it unless restart is requested', async () => {
+  const runningTransport = new RecordingTransport(
+    'Linux x86_64',
+    '/home/setup-user',
+    '1.0.0',
+    'AGENT_ROUTER_SETUP_OK\n',
+    'AGENT_ROUTER_SESSION already-running\n',
+  );
+  const running = await setupHost(
+    { target: 'ubuntu@vps.example', agent: 'claude-code' },
+    { transport: runningTransport, routerArchive: Buffer.from('archive') },
+  );
+  expect(running.sessionState).toBe('already-running');
+  const keepRunningScript = runningTransport.calls.at(-1)?.input?.toString('utf8') ?? '';
+  expect(keepRunningScript).toContain('AGENT_ROUTER_SESSION already-running');
+  expect(keepRunningScript).not.toContain('kill-session');
+
+  const restartTransport = new RecordingTransport();
+  const restarted = await setupHost(
+    { target: 'ubuntu@vps.example', agent: 'claude-code', restart: true },
+    { transport: restartTransport, routerArchive: Buffer.from('archive') },
+  );
+  expect(restarted.sessionState).toBe('started');
+  const restartScript = restartTransport.calls.at(-1)?.input?.toString('utf8') ?? '';
+  expect(restartScript.indexOf('kill-session')).toBeGreaterThanOrEqual(0);
+  expect(restartScript.indexOf('kill-session')).toBeLessThan(restartScript.indexOf('new-session'));
+});
 
 test.each(['Darwin arm64', 'Linux riscv64'])(
   'rejects unsupported host %s before any changes',
