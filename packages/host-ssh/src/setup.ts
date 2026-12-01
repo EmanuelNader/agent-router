@@ -228,6 +228,8 @@ export function buildRemoteInstallScript(paramsInput: RemoteInstallScriptParams)
     '  mv "$R/node.tmp" "$R/node"',
     '  rm -f "$R/node.tar.xz"',
     'fi',
+    'PATH="$R/node/bin:$PATH"',
+    'export PATH',
     `if [ -x "$R/pnpm/bin/pnpm" ] && [ "$("$R/pnpm/bin/pnpm" --version 2>/dev/null || true)" = '${pnpmVersion}' ]; then`,
     '  :',
     'else',

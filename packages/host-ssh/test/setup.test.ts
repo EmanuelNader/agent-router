@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -154,10 +154,16 @@ test.each([
 });
 
 test.runIf(commandAvailable('tmux', ['-V']) && commandAvailable('xz', ['--version']))(
-  'installs from a local Node archive, creates secure helpers, skips a rerun, and rejects a bad checksum',
+  'installs from a local Node archive without system Node on PATH, creates secure helpers, skips a rerun, and rejects a bad checksum',
   async () => {
     const root = await mkdtemp(join(tmpdir(), 'router-setup-script-'));
     tempDirs.push(root);
+    const systemBin = join(root, 'system-bin');
+    await mkdir(systemBin);
+    for (const command of ['tar', 'xz', 'sha256sum', 'curl', 'tmux', 'mkdir', 'chmod', 'rm', 'mv', 'cat', 'mktemp']) {
+      const executable = execFileSync('which', [command], { encoding: 'utf8' }).trim();
+      await symlink(executable, join(systemBin, command));
+    }
     const archiveRoot = join(root, 'node-dist');
     const nodeDir = 'node-v24.18.1-linux-x64';
     const binDir = join(archiveRoot, nodeDir, 'bin');
@@ -165,28 +171,25 @@ test.runIf(commandAvailable('tmux', ['-V']) && commandAvailable('xz', ['--versio
     await writeFile(
       join(binDir, 'node'),
       `#!/bin/sh
-if [ "\${1-}" = "--version" ]; then printf '%s\\n' 'v24.18.1'; fi
+if [ "\${1-}" = "--version" ]; then printf '%s\\n' 'v24.18.1'; exit 0; fi
+exec '${process.execPath}' "$@"
 `,
       { mode: 0o700 },
     );
     await chmod(join(binDir, 'node'), 0o700);
     await writeFile(
       join(binDir, 'npm'),
-      `#!/bin/sh
-set -eu
-prefix=
-expect_prefix=0
-version=
-for arg do
-  if [ "$expect_prefix" -eq 1 ]; then prefix="$arg"; expect_prefix=0; continue; fi
-  case "$arg" in
-    --prefix) expect_prefix=1 ;;
-    pnpm@*) version="\${arg#pnpm@}" ;;
-  esac
-done
-mkdir -p "$prefix/bin"
-printf '%s\\n' '#!/bin/sh' "printf '%s\\\\n' '$version'" > "$prefix/bin/pnpm"
-chmod 0700 "$prefix/bin/pnpm"
+      `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const args = process.argv.slice(2);
+const prefix = args[args.indexOf('--prefix') + 1];
+const packageSpec = args.find(arg => arg.startsWith('pnpm@'));
+if (!prefix || !packageSpec) process.exit(1);
+const pnpmPath = path.join(prefix, 'bin', 'pnpm');
+fs.mkdirSync(path.dirname(pnpmPath), { recursive: true });
+fs.writeFileSync(pnpmPath, '#!/usr/bin/env node\\nconsole.log(' + JSON.stringify(packageSpec.slice(5)) + ');\\n', { mode: 0o700 });
+fs.chmodSync(pnpmPath, 0o700);
 `,
       { mode: 0o700 },
     );
@@ -209,9 +212,10 @@ chmod 0700 "$prefix/bin/pnpm"
       sessionName: 'agent-router-claude-code',
     };
     const runScript = (params: RemoteInstallScriptParams) =>
-      execFileSync('sh', ['-s'], {
+      execFileSync('/bin/sh', ['-s'], {
         input: Buffer.from(buildRemoteInstallScript(params)),
         encoding: 'utf8',
+        env: { ...process.env, PATH: systemBin },
       });
 
     expect(runScript(baseParams).trimEnd().split('\n').at(-1)).toBe('AGENT_ROUTER_SETUP_OK');
