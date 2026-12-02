@@ -136,16 +136,25 @@ function fittingAvailabilityDomains(inspections: OciInspection[], now: () => Dat
   return inspections.filter(inspection => previewOciDeployment(inspection, request, now()).status === 'QUOTA_FITS');
 }
 
-async function inspectGuardrails(deps: OracleDeps, compartmentId: string, inspection: OciInspection) {
+async function inspectGuardrails(
+  deps: OracleDeps,
+  compartmentId: string,
+  inspection: OciInspection,
+  existingInstance = false,
+) {
   const reader = deps.createGuardrailReader(compartmentId);
   try {
     for (let attempt = 0; attempt < 6; attempt += 1) {
       const now = deps.now?.() ?? new Date();
       const report = await inspectOciGuardrails(reader.reader, 'agent-router', now);
       const evaluation = evaluateOciPaygGuardrails(inspection, report, request, now);
-      if (evaluation.status === 'GUARDED_QUOTA_FITS') return report;
+      const capacityBlockers = existingInstance
+        ? new Set(previewOciDeployment(inspection, request, now).blockers)
+        : new Set<string>();
+      const blockers = evaluation.blockers.filter(reason => !capacityBlockers.has(reason));
+      if (blockers.length === 0) return report;
       if (attempt < 5) await (deps.sleep?.(10_000) ?? new Promise(resolve => setTimeout(resolve, 10_000)));
-      else throw new Error(`GUARDRAILS_BLOCKED: ${evaluation.blockers.join(', ')}`);
+      else throw new Error(`GUARDRAILS_BLOCKED: ${blockers.join(', ')}`);
     }
     throw new Error('GUARDRAILS_BLOCKED');
   } finally {
@@ -175,6 +184,19 @@ export async function oracleInit(
   input: { alertEmail: string; claudeToken?: string; yes?: boolean; region?: string },
   deps: OracleDeps,
 ) {
+  const computeRef: { current?: ReturnType<OracleDeps['createCompute']> } = {};
+  try {
+    return await runOracleInit(input, deps, computeRef);
+  } finally {
+    computeRef.current?.close();
+  }
+}
+
+async function runOracleInit(
+  input: { alertEmail: string; claudeToken?: string; yes?: boolean; region?: string },
+  deps: OracleDeps,
+  computeRef: { current?: ReturnType<OracleDeps['createCompute']> },
+) {
   const alertEmail = oracleAlertEmailSchema.parse(input.alertEmail);
   const dir = await ensureDirectory(oracleDirectory(deps.dir));
   const state = (await readState(dir)) ?? newState(alertEmail);
@@ -185,21 +207,40 @@ export async function oracleInit(
     throw new Error(`ORACLE_FREE_TIER_UNAVAILABLE: ${home.issues.join(', ') || 'HOME_REGION_UNKNOWN'}`);
   }
   deps.inspectReader.selectRegion(home.homeRegion);
-  const domains = await deps.inspectReader.domains();
+  let instance: Awaited<ReturnType<OciComputeGateway['listInstances']>>[number] | undefined;
+  if (state.resources.compartment?.id && state.region) {
+    const compute = computeRef.current ??= deps.createCompute(state.resources.compartment.id);
+    compute.gateway.selectRegion(state.region);
+    const provisioner = new OciWorkerProvisioner({
+      journal: new OperationJournal(join(dir, 'journal')),
+      gateway: compute.gateway,
+    });
+    const blocking = (await new OperationJournal(join(dir, 'journal')).listBlocking('oracle'))
+      .filter(record => record.kind === 'PROVISION');
+    if (blocking.length) await provisioner.reconcile('oracle');
+    const active = (await compute.gateway.listInstances({ workspaceKey: 'oracle' })).filter(
+      value => value.lifecycleState !== 'TERMINATED' && value.lifecycleState !== 'TERMINATING',
+    );
+    if (active.length > 1) throw new Error('ORACLE_AMBIGUOUS_INSTANCE');
+    instance = active[0];
+  }
+  const domains = instance ? [] : await deps.inspectReader.domains();
   const inspections: OciInspection[] = [];
-  for (const domain of domains) inspections.push(await inspectOci(deps.inspectReader, {
-    region: home.homeRegion,
-    availabilityDomain: domain,
-  }));
-  const fitting = fittingAvailabilityDomains(inspections, () => deps.now?.() ?? new Date());
-  if (fitting.length === 0) {
+  if (!instance) {
+    for (const domain of domains) inspections.push(await inspectOci(deps.inspectReader, {
+      region: home.homeRegion,
+      availabilityDomain: domain,
+    }));
+  }
+  const fitting = instance ? [] : fittingAvailabilityDomains(inspections, () => deps.now?.() ?? new Date());
+  if (!instance && fitting.length === 0) {
     const blockers = [...new Set(inspections.flatMap(value => previewOciDeployment(value, request, deps.now?.() ?? new Date()).blockers))];
     throw new Error(`ORACLE_FREE_TIER_UNAVAILABLE: ${blockers.join(', ') || 'NO_FITTING_AVAILABILITY_DOMAIN'}`);
   }
-  state.region = home.homeRegion;
+  state.region ??= home.homeRegion;
   await writeState(dir, state);
-  deps.onboard.selectRegion(home.homeRegion);
-  deps.log(`Using Oracle home region ${home.homeRegion}.`);
+  deps.onboard.selectRegion(state.region);
+  deps.log(`Using Oracle home region ${state.region}.`);
 
   const tenancyId = deps.onboard.tenancyId();
   for (const kind of ['compartment', 'quota', 'budget'] as const) {
@@ -244,7 +285,7 @@ export async function oracleInit(
 
   const compartmentId = state.resources.compartment!.id!;
   deps.log('Verifying Oracle quota and budget guardrails...');
-  await inspectGuardrails(deps, compartmentId, fitting[0]!);
+  await inspectGuardrails(deps, compartmentId, instance ? home : fitting[0]!, Boolean(instance));
   const sshDir = join(dir, 'ssh');
   await mkdir(sshDir, { recursive: true, mode: 0o700 });
   await chmod(sshDir, 0o700);
@@ -263,11 +304,10 @@ export async function oracleInit(
   await writeState(dir, state);
 
   const journal = new OperationJournal(join(dir, 'journal'));
-  const compute = deps.createCompute(compartmentId);
+  const compute = computeRef.current ??= deps.createCompute(compartmentId);
   compute.gateway.selectRegion(state.region!);
-  let instance: Awaited<ReturnType<OciComputeGateway['listInstances']>>[number] | undefined;
-  try {
-    const provisioner = new OciWorkerProvisioner({ journal, gateway: compute.gateway });
+  const provisioner = new OciWorkerProvisioner({ journal, gateway: compute.gateway });
+  if (!instance) {
     const blocking = (await journal.listBlocking('oracle')).filter(record => record.kind === 'PROVISION');
     if (blocking.length) await provisioner.reconcile('oracle');
     const active = (await compute.gateway.listInstances({ workspaceKey: 'oracle' })).filter(
@@ -275,87 +315,85 @@ export async function oracleInit(
     );
     if (active.length > 1) throw new Error('ORACLE_AMBIGUOUS_INSTANCE');
     instance = active[0];
-    if (!instance) {
-      const preferred = state.instance?.availabilityDomain;
-      const candidates = [...fitting].sort((a, b) =>
-        (a.availabilityDomain === preferred ? -1 : 0) - (b.availabilityDomain === preferred ? -1 : 0),
-      );
-      let provisioned = false;
-      for (const candidate of candidates) {
-        const fullAvailabilityDomain = domains.find(domain => domain.endsWith(candidate.availabilityDomain ?? ''));
-        if (!fullAvailabilityDomain) continue;
-        const fresh = await inspectOci(deps.inspectReader, {
-          region: state.region!,
-          availabilityDomain: fullAvailabilityDomain,
-        });
-        if (previewOciDeployment(fresh, request, deps.now?.() ?? new Date()).status !== 'QUOTA_FITS') continue;
-        const guardrails = await inspectGuardrails(deps, compartmentId, fresh);
-        deps.log(`Provisioning VM.Standard.A1.Flex in ${candidate.availabilityDomain}...`);
-        state.instance = { availabilityDomain: fresh.availabilityDomain ?? undefined };
-        await writeState(dir, state);
-        const result = await provisioner.provision({
-          workspaceKey: 'oracle',
-          access: 'public-ssh',
-          cloudInit: { userDataBase64: encodeSshHostCloudInitBase64({
-            sshAuthorizedKey: clientKeys.publicKey,
-            hostKeyPrivate: await readFile(hostPrivatePath, 'utf8'),
-            hostKeyPublic: hostPublicKey,
-          }) },
-          request,
-          subnetRef: state.resources.subnet!.id!,
-          imageRef: state.image.id,
-          inspection: fresh,
-          guardrails,
-          now: deps.now?.() ?? new Date(),
-        });
-        if (result.status === 'OUT_OF_CAPACITY') continue;
-        provisioned = true;
-        break;
-      }
-      if (!provisioned) {
-        throw new Error(`ORACLE_OUT_OF_CAPACITY: Oracle has no free Arm capacity in ${state.region} right now. Nothing billable was created; run agent-router init again later.`);
-      }
-    }
-
-    let publicIp: string | null = null;
-    for (let attempt = 0; attempt < 120; attempt += 1) {
-      const instances = await compute.gateway.listInstances({ workspaceKey: 'oracle' });
-      instance = instances.find(value => value.lifecycleState !== 'TERMINATED' && value.lifecycleState !== 'TERMINATING');
-      if (instance?.lifecycleState === 'RUNNING') publicIp = await compute.gateway.getInstancePublicIp(instance.instanceId);
-      if (instance?.lifecycleState === 'RUNNING' && publicIp) break;
-      await (deps.sleep?.(5_000) ?? new Promise(resolve => setTimeout(resolve, 5_000)));
-    }
-    if (!instance || instance.lifecycleState !== 'RUNNING' || !publicIp) throw new Error('ORACLE_PUBLIC_IP_NOT_READY');
-    state.instance = { availabilityDomain: instance.availabilityDomain, publicIp };
-    await writeState(dir, state);
-    const hostPublic = hostPublicKey;
-    const knownHostsFile = join(sshDir, 'known_hosts');
-    await writeFile(knownHostsFile, `${publicIp} ${hostPublic}\n`, { mode: 0o600 });
-    await chmod(knownHostsFile, 0o600);
-    await rm(hostPrivatePath, { force: true });
-    const target = `agentrouter@${publicIp}`;
-    deps.log('Waiting for pinned SSH and cloud-init readiness...');
-    await deps.waitForSsh(target, { identityFile: clientKeys.privatePath, knownHostsFile });
-    deps.log('Installing Claude Code and starting the remote session...');
-    const setupResult = await deps.setup({
-      target,
-      agent: 'claude-code',
-      ...(input.claudeToken !== undefined ? { claudeToken: input.claudeToken } : {}),
-      identityFile: clientKeys.privatePath,
-      knownHostsFile,
-    });
-    state.ready = true;
-    await writeState(dir, state);
-    return {
-      status: 'READY' as const,
-      publicIp,
-      region: state.region!,
-      sessionState: setupResult.sessionState,
-      connect: 'agent-router connect',
-    };
-  } finally {
-    compute.close();
   }
+  if (!instance) {
+    const preferred = state.instance?.availabilityDomain;
+    const candidates = [...fitting].sort((a, b) =>
+      (a.availabilityDomain === preferred ? -1 : 0) - (b.availabilityDomain === preferred ? -1 : 0),
+    );
+    let provisioned = false;
+    for (const candidate of candidates) {
+      const fullAvailabilityDomain = domains.find(domain => domain.endsWith(candidate.availabilityDomain ?? ''));
+      if (!fullAvailabilityDomain) continue;
+      const fresh = await inspectOci(deps.inspectReader, {
+        region: state.region!,
+        availabilityDomain: fullAvailabilityDomain,
+      });
+      if (previewOciDeployment(fresh, request, deps.now?.() ?? new Date()).status !== 'QUOTA_FITS') continue;
+      const guardrails = await inspectGuardrails(deps, compartmentId, fresh);
+      deps.log(`Provisioning VM.Standard.A1.Flex in ${candidate.availabilityDomain}...`);
+      state.instance = { availabilityDomain: fresh.availabilityDomain ?? undefined };
+      await writeState(dir, state);
+      const result = await provisioner.provision({
+        workspaceKey: 'oracle',
+        access: 'public-ssh',
+        cloudInit: { userDataBase64: encodeSshHostCloudInitBase64({
+          sshAuthorizedKey: clientKeys.publicKey,
+          hostKeyPrivate: await readFile(hostPrivatePath, 'utf8'),
+          hostKeyPublic: hostPublicKey,
+        }) },
+        request,
+        subnetRef: state.resources.subnet!.id!,
+        imageRef: state.image.id,
+        inspection: fresh,
+        guardrails,
+        now: deps.now?.() ?? new Date(),
+      });
+      if (result.status === 'OUT_OF_CAPACITY') continue;
+      provisioned = true;
+      break;
+    }
+    if (!provisioned) {
+      throw new Error(`ORACLE_OUT_OF_CAPACITY: Oracle has no free Arm capacity in ${state.region} right now. Nothing billable was created; run agent-router init again later.`);
+    }
+  }
+
+  let publicIp: string | null = null;
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    const instances = await compute.gateway.listInstances({ workspaceKey: 'oracle' });
+    instance = instances.find(value => value.lifecycleState !== 'TERMINATED' && value.lifecycleState !== 'TERMINATING');
+    if (instance?.lifecycleState === 'RUNNING') publicIp = await compute.gateway.getInstancePublicIp(instance.instanceId);
+    if (instance?.lifecycleState === 'RUNNING' && publicIp) break;
+    await (deps.sleep?.(5_000) ?? new Promise(resolve => setTimeout(resolve, 5_000)));
+  }
+  if (!instance || instance.lifecycleState !== 'RUNNING' || !publicIp) throw new Error('ORACLE_PUBLIC_IP_NOT_READY');
+  state.instance = { availabilityDomain: instance.availabilityDomain, publicIp };
+  await writeState(dir, state);
+  const hostPublic = hostPublicKey;
+  const knownHostsFile = join(sshDir, 'known_hosts');
+  await writeFile(knownHostsFile, `${publicIp} ${hostPublic}\n`, { mode: 0o600 });
+  await chmod(knownHostsFile, 0o600);
+  await rm(hostPrivatePath, { force: true });
+  const target = `agentrouter@${publicIp}`;
+  deps.log('Waiting for pinned SSH and cloud-init readiness...');
+  await deps.waitForSsh(target, { identityFile: clientKeys.privatePath, knownHostsFile });
+  deps.log('Installing Claude Code and starting the remote session...');
+  const setupResult = await deps.setup({
+    target,
+    agent: 'claude-code',
+    ...(input.claudeToken !== undefined ? { claudeToken: input.claudeToken } : {}),
+    identityFile: clientKeys.privatePath,
+    knownHostsFile,
+  });
+  state.ready = true;
+  await writeState(dir, state);
+  return {
+    status: 'READY' as const,
+    publicIp,
+    region: state.region!,
+    sessionState: setupResult.sessionState,
+    connect: 'agent-router connect',
+  };
 }
 
 export async function oracleDown(input: { yes?: boolean }, deps: OracleDeps) {

@@ -20,7 +20,11 @@ async function createDirectory(): Promise<string> {
   return directory;
 }
 
-function inspectionReader(options: { unknown?: boolean; domains?: string[] } = {}): OciReader {
+function inspectionReader(options: {
+  unknown?: boolean;
+  domains?: string[];
+  a1InUse?: () => boolean;
+} = {}): OciReader {
   const domains = options.domains ?? ['tenant:US-ASHBURN-1-AD-1', 'tenant:US-ASHBURN-1-AD-2'];
   return {
     async regions() {
@@ -43,9 +47,15 @@ function inspectionReader(options: { unknown?: boolean; domains?: string[] } = {
       };
     },
     async availability(query) {
+      const value = query.name.includes('memory') ? 24 : query.name.includes('storage') ? 200 : 4;
+      const used = options.a1InUse?.()
+        ? query.name.includes('memory') ? 12 : query.name.includes('storage') ? 50 : 2
+        : 0;
       return {
-        used: 0,
-        available: query.name.includes('memory') ? 24 : query.name.includes('storage') ? 200 : 4,
+        used,
+        available: options.a1InUse?.() && !query.name.includes('storage')
+          ? 0
+          : Math.max(0, value - used),
       };
     },
   };
@@ -228,6 +238,34 @@ test('rejects malformed alert email before inspecting OCI or mutating resources'
     oracleInit({ alertEmail: 'not-an-email', yes: true }, makeDeps(dir, { onboard })),
   ).rejects.toThrow();
   expect(onboard.callLog).toEqual([]);
+});
+
+test('recovers an existing instance before requiring fresh A1 availability', async () => {
+  const dir = join(await createDirectory(), 'oracle');
+  const compute = new InMemoryOciComputeGateway({
+    ingressRules: [{ protocol: '6', source: '0.0.0.0/0', tcpMin: 22, tcpMax: 22 }],
+  });
+  let a1InUse = false;
+  const deps = makeDeps(dir, {
+    compute,
+    inspection: inspectionReader({ a1InUse: () => a1InUse }),
+  });
+  const setupTargets: string[] = [];
+  const successfulSetup = deps.setup;
+  deps.setup = async options => {
+    setupTargets.push(options.target);
+    if (setupTargets.length === 1) throw new Error('SETUP_INTERRUPTED');
+    return successfulSetup(options);
+  };
+
+  await expect(oracleInit({ alertEmail: 'owner@example.com', yes: true }, deps)).rejects.toThrow('SETUP_INTERRUPTED');
+  a1InUse = true;
+
+  const result = await oracleInit({ alertEmail: 'owner@example.com', yes: true }, deps);
+
+  expect(result).toMatchObject({ status: 'READY' });
+  expect(compute.launchCount).toBe(1);
+  expect(setupTargets).toEqual(['agentrouter@203.0.113.1', 'agentrouter@203.0.113.1']);
 });
 
 test('adopts resources created before faults for every kind using stable retry tokens', async () => {
