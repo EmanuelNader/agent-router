@@ -24,6 +24,7 @@ function inspectionReader(options: {
   unknown?: boolean;
   domains?: string[];
   a1InUse?: () => boolean;
+  a1Used?: number;
 } = {}): OciReader {
   const domains = options.domains ?? ['tenant:US-ASHBURN-1-AD-1', 'tenant:US-ASHBURN-1-AD-2'];
   return {
@@ -48,12 +49,15 @@ function inspectionReader(options: {
     },
     async availability(query) {
       const value = query.name.includes('memory') ? 24 : query.name.includes('storage') ? 200 : 4;
-      const used = options.a1InUse?.()
+      const isStorage = query.name.includes('storage');
+      const used = isStorage
+        ? 0
+        : options.a1InUse?.()
         ? query.name.includes('memory') ? 12 : query.name.includes('storage') ? 50 : 2
-        : 0;
+        : options.a1Used ?? 0;
       return {
         used,
-        available: options.a1InUse?.() && !query.name.includes('storage')
+        available: options.a1InUse?.() && !isStorage
           ? 0
           : Math.max(0, value - used),
       };
@@ -229,6 +233,26 @@ test('declining confirmation, unknown entitlement evidence, and an unmanaged nam
     oracleInit({ alertEmail: 'owner@example.com', yes: true }, makeDeps(clashDir, { onboard: clashGateway })),
   ).rejects.toThrow('ORACLE_COMPARTMENT_NAME_TAKEN');
   expect(clashGateway.createCounts.compartment).toBe(0);
+});
+
+test('blocks new launch when any A1 OCPU usage is already present', async () => {
+  const dir = join(await createDirectory(), 'oracle');
+  const onboard = new InMemoryOciOnboardGateway();
+  let confirmations = 0;
+  const deps = makeDeps(dir, {
+    onboard,
+    inspection: inspectionReader({ a1Used: 1 }),
+    confirm: async () => {
+      confirmations += 1;
+      return true;
+    },
+  });
+
+  await expect(oracleInit({ alertEmail: 'owner@example.com' }, deps)).rejects.toThrow(
+    'ORACLE_A1_ALREADY_IN_USE: other A1 instances in this tenancy would push usage past the Always Free allowance',
+  );
+  expect(onboard.callLog).toEqual([]);
+  expect(confirmations).toBe(0);
 });
 
 test('rejects malformed alert email before inspecting OCI or mutating resources', async () => {

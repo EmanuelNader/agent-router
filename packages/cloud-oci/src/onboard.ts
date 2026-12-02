@@ -136,6 +136,18 @@ function fittingAvailabilityDomains(inspections: OciInspection[], now: () => Dat
   return inspections.filter(inspection => previewOciDeployment(inspection, request, now()).status === 'QUOTA_FITS');
 }
 
+function assertNoOtherA1Instances(inspection: OciInspection): void {
+  const regionalMetrics = [
+    inspection.metrics.a1RegionalOcpus,
+    inspection.metrics.a1RegionalMemoryGb,
+  ];
+  if (regionalMetrics.some(metric => metric.status !== 'KNOWN' || metric.used !== 0)) {
+    throw new Error(
+      'ORACLE_A1_ALREADY_IN_USE: other A1 instances in this tenancy would push usage past the Always Free allowance',
+    );
+  }
+}
+
 async function inspectGuardrails(
   deps: OracleDeps,
   compartmentId: string,
@@ -224,6 +236,7 @@ async function runOracleInit(
     if (active.length > 1) throw new Error('ORACLE_AMBIGUOUS_INSTANCE');
     instance = active[0];
   }
+  if (!instance) assertNoOtherA1Instances(home);
   const domains = instance ? [] : await deps.inspectReader.domains();
   const inspections: OciInspection[] = [];
   if (!instance) {
@@ -231,6 +244,7 @@ async function runOracleInit(
       region: home.homeRegion,
       availabilityDomain: domain,
     }));
+    for (const inspection of inspections) assertNoOtherA1Instances(inspection);
   }
   const fitting = instance ? [] : fittingAvailabilityDomains(inspections, () => deps.now?.() ?? new Date());
   if (!instance && fitting.length === 0) {
@@ -329,6 +343,7 @@ async function runOracleInit(
         region: state.region!,
         availabilityDomain: fullAvailabilityDomain,
       });
+      assertNoOtherA1Instances(fresh);
       if (previewOciDeployment(fresh, request, deps.now?.() ?? new Date()).status !== 'QUOTA_FITS') continue;
       const guardrails = await inspectGuardrails(deps, compartmentId, fresh);
       deps.log(`Provisioning VM.Standard.A1.Flex in ${candidate.availabilityDomain}...`);

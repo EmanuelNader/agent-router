@@ -18,5 +18,6 @@ The quota fix follows Oracle's [Compute quota documentation](https://docs.oracle
 - Whether Oracle Ubuntu 24.04's default iptables rules allow port 22.
 - Cloud-init `ssh_keys` host-key behavior on Oracle's Ubuntu 24.04 image.
 - `cloud-init status --wait` behavior on Oracle's Ubuntu 24.04 image.
+- OCPU-hours already used earlier in the month and whether the account has been upgraded to Pay As You Go are not read. On a Pay As You Go account, a VM that ran earlier in the month could still incur charges; Oracle's terms state that a non-upgraded Always Free account cannot be charged.
 - Actual A1 capacity in a user's home region.
 - A real Claude token in an interactive tmux session.
