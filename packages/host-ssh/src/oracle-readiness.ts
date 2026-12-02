@@ -1,7 +1,7 @@
 import { SshCliTransport } from './transport.js';
 
 export interface OracleReadinessTransport {
-  runRemoteCommand(command: string[]): Promise<{ stdout: string }>;
+  runRemoteCommand(command: string[], input?: Buffer): Promise<{ stdout: string }>;
 }
 
 export async function waitForOracleSsh(
@@ -37,11 +37,10 @@ export async function waitForOracleSsh(
   }
   if (!connected) throw new Error('ORACLE_SSH_TIMEOUT');
   try {
-    await createTransport(15 * 60_000).runRemoteCommand([
-      'sh',
-      '-c',
-      'cloud-init status --wait >/dev/null 2>&1; rc=$?; [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ]',
-    ]);
+    await createTransport(15 * 60_000).runRemoteCommand(
+      ['sh', '-s'],
+      Buffer.from('cloud-init status --wait >/dev/null 2>&1; rc=$?; [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ]\n'),
+    );
   } catch {
     throw new Error('ORACLE_CLOUD_INIT_FAILED');
   }
