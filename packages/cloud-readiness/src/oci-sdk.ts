@@ -7,9 +7,21 @@ export function perRequestTimeout(timeoutMs: number): { readonly signal: AbortSi
   return { get signal() { return AbortSignal.timeout(timeoutMs); } };
 }
 
+export type OciAuthKind = 'api-key' | 'session';
+
+export function createOciAuthProvider(
+  configPath: string,
+  profile: string,
+  kind: OciAuthKind,
+): common.ConfigFileAuthenticationDetailsProvider | common.SessionAuthDetailProvider {
+  return kind === 'session'
+    ? new common.SessionAuthDetailProvider(configPath, profile)
+    : new common.ConfigFileAuthenticationDetailsProvider(configPath, profile);
+}
+
 /** Only read methods are exposed to the inspector. No credentials enter its report. */
-export function createOciSdkReader(configPath: string, profile = 'DEFAULT') {
-  const auth = new common.ConfigFileAuthenticationDetailsProvider(configPath, profile);
+export function createOciSdkReader(configPath: string, profile = 'DEFAULT', authKind: OciAuthKind = 'api-key') {
+  const auth = createOciAuthProvider(configPath, profile, authKind);
   const configuration: common.ClientConfiguration = {
     retryConfiguration: common.NoRetryConfigurationDetails,
     httpOptions: perRequestTimeout(30_000),
@@ -54,11 +66,12 @@ export function createOciGuardrailSdkReader(
   configPath: string,
   targetCompartmentId: string,
   profile = 'DEFAULT',
+  authKind: OciAuthKind = 'api-key',
 ) {
   if (!/^ocid1\.(?:compartment|tenancy)\.[a-z0-9]+\.\.[a-z0-9]+$/.test(targetCompartmentId)) {
     throw new Error('Invalid target compartment OCID');
   }
-  const auth = new common.ConfigFileAuthenticationDetailsProvider(configPath, profile);
+  const auth = createOciAuthProvider(configPath, profile, authKind);
   const configuration: common.ClientConfiguration = {
     retryConfiguration: common.NoRetryConfigurationDetails,
     httpOptions: perRequestTimeout(30_000),

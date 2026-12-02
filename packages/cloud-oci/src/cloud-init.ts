@@ -4,9 +4,18 @@ export interface WorkerCloudInitOptions {
   loopbackPort?: number;
 }
 
+export interface SshHostCloudInitOptions {
+  sshAuthorizedKey: string;
+  hostKeyPrivate: string;
+  hostKeyPublic: string;
+}
+
 const sshPublicKeyPattern =
   /^(?:ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+/=]{32,}(?: [A-Za-z0-9._@-]{1,128})?$/;
+const sshHostPublicKeyPattern = /^ssh-ed25519 [A-Za-z0-9+/]{32,}={0,2}(?: [A-Za-z0-9._@-]{1,128})?$/;
 const semverPattern = /^\d+\.\d+\.\d+$/;
+const openSshPrivateKeyBegin = '-----BEGIN OPENSSH PRIVATE KEY-----';
+const openSshPrivateKeyEnd = '-----END OPENSSH PRIVATE KEY-----';
 
 const NODE_VERSION = '24.18.1';
 const NODE_ARM64_SHA256 = '7201e3a09dc825bac57867c81913e2b8f0ef87d04cb9082af4cda82f6ff3d88c';
@@ -155,4 +164,75 @@ export function renderWorkerCloudInit(options: WorkerCloudInitOptions): string {
 
 export function encodeWorkerCloudInitBase64(options: WorkerCloudInitOptions): string {
   return Buffer.from(renderWorkerCloudInit(options), 'utf8').toString('base64');
+}
+
+export function renderSshHostCloudInit(options: SshHostCloudInitOptions): string {
+  const sshKey = validateSshPublicKey(options.sshAuthorizedKey);
+  const hostKeyPublic = options.hostKeyPublic.trim();
+  if (!sshHostPublicKeyPattern.test(hostKeyPublic) || /[\r\n\0"'#]/.test(hostKeyPublic)) {
+    throw new Error('Invalid SSH host public key: expected a single-line OpenSSH ed25519 public key');
+  }
+
+  const privateKey = options.hostKeyPrivate.replace(/\r\n/g, '\n');
+  const privateKeyLines = privateKey.split('\n');
+  if (privateKeyLines.at(-1) === '') privateKeyLines.pop();
+  const encodedPrivateKey = privateKeyLines.slice(1, -1).join('');
+  if (
+    privateKeyLines.length < 3 ||
+    privateKeyLines[0] !== openSshPrivateKeyBegin ||
+    privateKeyLines.at(-1) !== openSshPrivateKeyEnd ||
+    privateKeyLines.slice(1, -1).some(line => !/^[A-Za-z0-9+/]+={0,2}$/.test(line)) ||
+    !encodedPrivateKey
+  ) {
+    throw new Error('Invalid SSH host private key: expected an OpenSSH private-key block');
+  }
+
+  const privateKeyYaml = privateKeyLines.map(line => `    ${line}`).join('\n');
+  const cloudConfig = [
+    '#cloud-config',
+    'disable_root: true',
+    'ssh_pwauth: false',
+    'ssh_deletekeys: true',
+    'ssh_genkeytypes: []',
+    'ssh_keys:',
+    '  ed25519_private: |',
+    privateKeyYaml,
+    `  ed25519_public: ${hostKeyPublic}`,
+    'users:',
+    '  - name: agentrouter',
+    '    gecos: Agent Router',
+    '    shell: /bin/bash',
+    '    lock_passwd: true',
+    '    sudo: false',
+    '    ssh_authorized_keys:',
+    `      - ${sshKey}`,
+    'package_update: true',
+    'packages:',
+    '  - ca-certificates',
+    '  - curl',
+    '  - git',
+    '  - tar',
+    '  - tmux',
+    '  - xz-utils',
+    'write_files:',
+    '  - path: /etc/ssh/sshd_config.d/99-agent-router.conf',
+    '    permissions: "0644"',
+    '    owner: root:root',
+    '    content: |',
+    '      PermitRootLogin no',
+    '      PasswordAuthentication no',
+    '      KbdInteractiveAuthentication no',
+    'runcmd:',
+    '  - [ sh, -c, "systemctl reload-or-restart ssh 2>/dev/null || systemctl reload-or-restart sshd" ]',
+    '',
+  ].join('\n');
+
+  if (Buffer.byteLength(cloudConfig, 'utf8') >= 32 * 1024) {
+    throw new Error('SSH host cloud-init must be less than 32 KiB');
+  }
+  return cloudConfig;
+}
+
+export function encodeSshHostCloudInitBase64(options: SshHostCloudInitOptions): string {
+  return Buffer.from(renderSshHostCloudInit(options), 'utf8').toString('base64');
 }

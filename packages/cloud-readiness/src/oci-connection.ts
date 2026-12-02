@@ -14,7 +14,7 @@ function fingerprint(key: ReturnType<typeof createPublicKey>) {
   return createHash('md5').update(key.export({ type: 'spki', format: 'der' })).digest('hex').match(/../g)!.join(':');
 }
 
-async function checkedDirectory(path: string) {
+export async function checkedDirectory(path: string) {
   if (!isAbsolute(path) || /[\r\n\0=]/.test(path) || path !== path.trim()) {
     throw new Error('Use an absolute credential directory with no config delimiters');
   }

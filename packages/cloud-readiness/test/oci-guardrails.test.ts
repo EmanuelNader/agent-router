@@ -39,7 +39,7 @@ function baseInspection(): OciInspection {
 const safeStatements = [
   'Zero compute-core quotas in compartment agent-router-workers',
   'Set compute-core quota standard-a1-core-count to 2 in compartment agent-router-workers',
-  'Set compute-core quota standard-a1-memory-count to 12 in compartment agent-router-workers',
+  'Set compute-memory quota standard-a1-memory-count to 12 in compartment agent-router-workers',
   'Set block-storage quota total-storage-gb to 200 in compartment agent-router-workers',
 ];
 
@@ -51,6 +51,49 @@ test('accepts ordered Always-Free compartment quota caps and rejects missing or 
     maxA1MemoryGb: 12,
     maxStorageGb: 200,
   });
+
+  expect(
+    evaluateQuotaStatements(
+      [
+        safeStatements[0]!,
+        safeStatements[1]!,
+        'Set compute-core quota standard-a1-memory-count to 12 in compartment agent-router-workers',
+        safeStatements[3]!,
+      ],
+      'agent-router-workers',
+    ),
+  ).toEqual({ status: 'BLOCKED', reason: 'UNSAFE_COMPARTMENT_QUOTA' });
+
+  expect(
+    evaluateQuotaStatements(
+      [
+        safeStatements[0]!,
+        safeStatements[1]!,
+        'Set compute-memory quota standard-a1-memory-count to 12 in compartment agent-router-workers',
+        'Set compute-memory quota other-memory-count to 1 in compartment agent-router-workers',
+        safeStatements[3]!,
+      ],
+      'agent-router-workers',
+    ),
+  ).toEqual({ status: 'BLOCKED', reason: 'UNSAFE_COMPARTMENT_QUOTA' });
+
+  expect(
+    evaluateQuotaStatements(
+      [
+        safeStatements[1]!,
+        'Set compute-memory quota standard-a1-memory-count to 12 in compartment agent-router-workers',
+        safeStatements[3]!,
+      ],
+      'agent-router-workers',
+    ),
+  ).toEqual({ status: 'BLOCKED', reason: 'MISSING_COMPARTMENT_QUOTA' });
+
+  expect(
+    evaluateQuotaStatements(
+      [...safeStatements, 'Zero compute-memory quotas in compartment agent-router-workers'],
+      'agent-router-workers',
+    ),
+  ).toEqual({ status: 'BLOCKED', reason: 'MISSING_COMPARTMENT_QUOTA' });
 
   // Missing initial "zero compute-core quotas" leaves paid shapes uncapped.
   expect(evaluateQuotaStatements(safeStatements.slice(1), 'agent-router-workers')).toEqual({

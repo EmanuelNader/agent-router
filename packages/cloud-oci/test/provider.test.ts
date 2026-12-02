@@ -6,7 +6,12 @@ import { afterEach, expect, test } from 'vitest';
 import { OperationJournal } from '../../cli/src/journal.js';
 import type { OciGuardrailReport } from '../../cloud-readiness/src/oci-guardrails.js';
 import type { DeploymentRequest, OciInspection } from '../../cloud-readiness/src/oci-report.js';
-import { buildWorkerBootstrapScript, renderWorkerCloudInit } from '../src/cloud-init.js';
+import {
+  buildWorkerBootstrapScript,
+  encodeSshHostCloudInitBase64,
+  renderSshHostCloudInit,
+  renderWorkerCloudInit,
+} from '../src/cloud-init.js';
 import {
   InMemoryOciComputeGateway,
   OciWorkerProvisioner,
@@ -100,6 +105,67 @@ test('renders locked-down cloud-init with SHA-256 verified Node 24, systemd enab
   ).toThrow(/SSH public key/i);
 });
 
+test('renders locked-down SSH-host cloud-init with pinned host keys and required packages', () => {
+  const hostKeyPrivate = [
+    '-----BEGIN OPENSSH PRIVATE KEY-----',
+    'Y2lwaGVy',
+    '-----END OPENSSH PRIVATE KEY-----',
+  ].join('\n');
+  const config = renderSshHostCloudInit({
+    sshAuthorizedKey: sampleSshPubKey,
+    hostKeyPrivate,
+    hostKeyPublic: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGb9exampleKeyMaterial0123456789abcdef host@router',
+  });
+
+  expect(config).toContain('disable_root: true');
+  expect(config).toContain('ssh_pwauth: false');
+  expect(config).toContain('ssh_deletekeys: true');
+  expect(config).toContain('ssh_genkeytypes: []');
+  expect(config).toContain('ed25519_private: |');
+  expect(config).toContain('ed25519_public: ssh-ed25519 ');
+  expect(config).toContain('  - name: agentrouter');
+  expect(config).toContain('    lock_passwd: true');
+  expect(config).toContain('    sudo: false');
+  expect(config).toContain('      - ssh-ed25519 ');
+  expect(config).toContain('  - ca-certificates');
+  expect(config).toContain('  - tmux');
+  expect(config).toContain('/etc/ssh/sshd_config.d/99-agent-router.conf');
+  expect(config).toContain('systemctl reload-or-restart ssh');
+  expect(config).not.toContain('name: default');
+  expect(config).not.toContain('opencode');
+  expect(Buffer.byteLength(config, 'utf8')).toBeLessThan(32 * 1024);
+  expect(Buffer.from(encodeSshHostCloudInitBase64({
+    sshAuthorizedKey: sampleSshPubKey,
+    hostKeyPrivate,
+    hostKeyPublic: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGb9exampleKeyMaterial0123456789abcdef host@router',
+  }), 'base64').toString('utf8')).toBe(config);
+});
+
+test('rejects malformed SSH host public and private keys', () => {
+  const validOptions = {
+    sshAuthorizedKey: sampleSshPubKey,
+    hostKeyPrivate: [
+      '-----BEGIN OPENSSH PRIVATE KEY-----',
+      'Y2lwaGVy',
+      '-----END OPENSSH PRIVATE KEY-----',
+    ].join('\n'),
+    hostKeyPublic: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGb9exampleKeyMaterial0123456789abcdef host@router',
+  };
+
+  expect(() => renderSshHostCloudInit({ ...validOptions, sshAuthorizedKey: 'ssh-ed25519 invalid' })).toThrow(
+    /SSH public key/i,
+  );
+  expect(() => renderSshHostCloudInit({ ...validOptions, hostKeyPublic: 'ssh-rsa AAAAC3NzaC1lZDI1NTE5AAAAI' })).toThrow(
+    /host public key/i,
+  );
+  expect(() =>
+    renderSshHostCloudInit({
+      ...validOptions,
+      hostKeyPrivate: '-----BEGIN OPENSSH PRIVATE KEY-----\nnot base64\n-----END OPENSSH PRIVATE KEY-----',
+    }),
+  ).toThrow(/host private key/i);
+});
+
 test('fails closed on DEMO evidence, stale guardrails, or subnets with inbound security rules', async () => {
   const root = await mkdtemp(join(tmpdir(), 'router-oci-gate-'));
   tempDirs.push(root);
@@ -135,6 +201,86 @@ test('fails closed on DEMO evidence, stale guardrails, or subnets with inbound s
     }),
   ).rejects.toThrow(/UNSAFE_SUBNET_INGRESS_RULES/);
   expect(unsafeGateway.launchCount).toBe(0);
+});
+
+test('public SSH requires exactly one TCP 22 internet ingress rule and assigns a public IP', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'router-oci-public-ssh-'));
+  tempDirs.push(root);
+  const ingressRules = [{ protocol: '6', source: '0.0.0.0/0', tcpMin: 22, tcpMax: 22 }];
+  const gateway = new InMemoryOciComputeGateway({ ingressRules });
+  const provisioner = new OciWorkerProvisioner({
+    journal: new OperationJournal(join(root, 'journal')),
+    gateway,
+  });
+  const result = await provisioner.provision({
+    workspaceKey: 'oracle',
+    inspection: makeValidInspection('OCI_API'),
+    guardrails: makeValidGuardrails('OCI_API'),
+    request: defaultRequest,
+    subnetRef: 'subnet-public-ssh',
+    imageRef: 'image-ubuntu-2404-arm64',
+    access: 'public-ssh',
+    cloudInit: { userDataBase64: Buffer.from('#cloud-config\nusers:\n  - name: agentrouter\n').toString('base64') },
+    now: fixedNow,
+  });
+  const [instance] = await gateway.listInstances({ workspaceKey: 'oracle' });
+
+  expect(result).toMatchObject({ status: 'PROVISIONED', assignPublicIp: true });
+  expect(gateway.lastLaunchParams?.assignPublicIp).toBe(true);
+  expect(instance).toBeDefined();
+  expect(await gateway.getInstancePublicIp(instance!.instanceId)).toBe('203.0.113.1');
+
+  const unsafeRules = [
+    [],
+    [
+      { protocol: '6', source: '0.0.0.0/0', tcpMin: 22, tcpMax: 22 },
+      { protocol: '6', source: '10.0.0.0/16', tcpMin: 22, tcpMax: 22 },
+    ],
+    [{ protocol: '6', source: '0.0.0.0/0', tcpMin: 22, tcpMax: 23 }],
+  ];
+  for (const [index, rules] of unsafeRules.entries()) {
+    const unsafeGateway = new InMemoryOciComputeGateway({ ingressRules: rules });
+    const unsafeProvisioner = new OciWorkerProvisioner({
+      journal: new OperationJournal(join(root, `journal-unsafe-${index}`)),
+      gateway: unsafeGateway,
+    });
+    await expect(
+      unsafeProvisioner.provision({
+        workspaceKey: `oracle-unsafe-${index}`,
+        inspection: makeValidInspection('OCI_API'),
+        guardrails: makeValidGuardrails('OCI_API'),
+        request: defaultRequest,
+        subnetRef: 'subnet-invalid-public-ssh',
+        imageRef: 'image-ubuntu-2404-arm64',
+        access: 'public-ssh',
+        cloudInit: { userDataBase64: 'Zm9v' },
+        now: fixedNow,
+      }),
+    ).rejects.toThrow('UNSAFE_SUBNET_INGRESS_RULES: public-ssh requires exactly one TCP 22 ingress rule');
+    expect(unsafeGateway.launchCount).toBe(0);
+  }
+});
+
+test('requires either an SSH key or supplied cloud-init user data', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'router-oci-user-data-'));
+  tempDirs.push(root);
+  const gateway = new InMemoryOciComputeGateway();
+  const provisioner = new OciWorkerProvisioner({
+    journal: new OperationJournal(join(root, 'journal')),
+    gateway,
+  });
+
+  await expect(
+    provisioner.provision({
+      workspaceKey: 'missing-user-data',
+      inspection: makeValidInspection('OCI_API'),
+      guardrails: makeValidGuardrails('OCI_API'),
+      request: defaultRequest,
+      subnetRef: 'subnet-private',
+      imageRef: 'image-ubuntu-2404-arm64',
+      now: fixedNow,
+    }),
+  ).rejects.toThrow('Provision requires sshAuthorizedKey or cloudInit');
 });
 
 test('recovers from post-launch controller crash via operation-id tags without launching a duplicate VM', async () => {

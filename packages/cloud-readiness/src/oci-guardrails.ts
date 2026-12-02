@@ -83,6 +83,10 @@ export function evaluateQuotaStatements(statements: string[], compartmentName: s
     if (lower === `zero compute-core quotas in compartment ${target}`) {
       zeroedCompute = true;
       maxA1Ocpus = undefined;
+      continue;
+    }
+
+    if (lower === `zero compute-memory quotas in compartment ${target}`) {
       maxA1MemoryGb = undefined;
       continue;
     }
@@ -104,11 +108,16 @@ export function evaluateQuotaStatements(statements: string[], compartmentName: s
     if (!Number.isSafeInteger(value)) return { status: 'BLOCKED', reason: 'UNSAFE_COMPARTMENT_QUOTA' };
 
     if (family === 'compute-core') {
-      if (!zeroedCompute) return { status: 'BLOCKED', reason: 'MISSING_COMPARTMENT_QUOTA' };
       if (quotaName === 'standard-a1-core-count') {
+        if (!zeroedCompute) return { status: 'BLOCKED', reason: 'MISSING_COMPARTMENT_QUOTA' };
         if (value < 1 || value > 4) return { status: 'BLOCKED', reason: 'UNSAFE_COMPARTMENT_QUOTA' };
         maxA1Ocpus = value;
-      } else if (quotaName === 'standard-a1-memory-count') {
+      } else if (value > 0) {
+        return { status: 'BLOCKED', reason: 'UNSAFE_COMPARTMENT_QUOTA' };
+      }
+    } else if (family === 'compute-memory') {
+      if (quotaName === 'standard-a1-memory-count') {
+        if (!zeroedCompute) return { status: 'BLOCKED', reason: 'MISSING_COMPARTMENT_QUOTA' };
         if (value < 1 || value > 24) return { status: 'BLOCKED', reason: 'UNSAFE_COMPARTMENT_QUOTA' };
         maxA1MemoryGb = value;
       } else if (value > 0) {

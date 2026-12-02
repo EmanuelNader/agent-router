@@ -46,6 +46,70 @@ function captureIo() {
   };
 }
 
+function oracleState(ready = true) {
+  return {
+    schemaVersion: 1,
+    initId: `init_${'a'.repeat(32)}`,
+    region: 'us-ashburn-1',
+    alertEmail: 'owner@example.com',
+    resources: {},
+    instance: { availabilityDomain: 'AD-1', publicIp: '203.0.113.7' },
+    ready,
+  };
+}
+
+test('init requires an email and confirmation in non-interactive mode', async () => {
+  const capture = captureIo();
+  const exitCode = await runRouterCli(['init'], { ...capture.io, isTty: false });
+  expect(exitCode).toBe(1);
+  expect(capture.err.join('\n')).toContain('init requires --email (Oracle sends the budget alert there)');
+  expect(capture.out).toEqual([]);
+
+  let runnerCalls = 0;
+  const noConfirmation = captureIo();
+  expect(await runRouterCli(['init', '--email', 'owner@example.com'], {
+    ...noConfirmation.io,
+    isTty: false,
+    ociCliRunner: { async run() { runnerCalls += 1; return { code: 0, stdout: '' }; } },
+  })).toBe(1);
+  expect(noConfirmation.err.join('\n')).toContain('init requires --yes in non-interactive mode');
+  expect(runnerCalls).toBe(0);
+});
+
+test('status includes local Oracle state without requiring cloud access', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'router-cli-oracle-status-'));
+  tempDirs.push(root);
+  const oracleDir = join(root, 'oracle');
+  await mkdir(oracleDir, { mode: 0o700 });
+  await writeFile(join(oracleDir, 'state.json'), JSON.stringify(oracleState()), { mode: 0o600 });
+  const capture = captureIo();
+
+  expect(await runRouterCli(['status', '--journal-dir', join(root, 'journal'), '--oracle-dir', oracleDir], capture.io)).toBe(0);
+  expect(JSON.parse(capture.out.join('\n'))).toMatchObject({
+    oracle: { region: 'us-ashburn-1', publicIp: '203.0.113.7', ready: true },
+  });
+});
+
+test('targetless connect reads Oracle state and attaches with pinned SSH files', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'router-cli-oracle-connect-'));
+  tempDirs.push(root);
+  const oracleDir = join(root, 'oracle');
+  await mkdir(oracleDir, { mode: 0o700 });
+  await writeFile(join(oracleDir, 'state.json'), JSON.stringify(oracleState()), { mode: 0o600 });
+  const capture = captureIo();
+  let connection: unknown;
+
+  expect(await runRouterCli(['connect', '--oracle-dir', oracleDir], {
+    ...capture.io,
+    connectHost: async options => { connection = options; return 0; },
+  })).toBe(0);
+  expect(connection).toMatchObject({
+    target: 'agentrouter@203.0.113.7',
+    identityFile: join(oracleDir, 'ssh', 'id_ed25519'),
+    knownHostsFile: join(oracleDir, 'ssh', 'known_hosts'),
+  });
+});
+
 test('setup refuses agents outside the supported setup scope', async () => {
   const capture = captureIo();
   expect(await runRouterCli(['setup', 'user@host.example', '--agent', 'opencode'], capture.io)).toBe(1);
