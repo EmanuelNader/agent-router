@@ -3,6 +3,8 @@ import { access, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import { createInterface } from 'node:readline/promises';
+import { homedir } from 'node:os';
 import { OpenCodeClient } from '../../agent-opencode/src/client.js';
 import {
   HetznerWorkerProvisioner,
@@ -11,6 +13,18 @@ import {
   InMemoryHetznerCloudGateway,
 } from '../../cloud-hetzner/src/provider.js';
 import { createOciComputeSdkGateway } from '../../cloud-oci/src/oci-compute-sdk.js';
+import { createOciOnboardSdkGateway } from '../../cloud-oci/src/oci-onboard-sdk.js';
+import { ensureOciSession, type OciCliRunner } from '../../cloud-oci/src/oci-session.js';
+import {
+  defaultOracleKeygen,
+  defaultOracleSetup,
+  defaultOracleWaitForSsh,
+  oracleDown,
+  oracleInit,
+  oracleAlertEmailSchema,
+  readOracleStatus,
+  type OracleDeps,
+} from '../../cloud-oci/src/onboard.js';
 import { InMemoryOciComputeGateway, OciWorkerProvisioner } from '../../cloud-oci/src/provider.js';
 import {
   awsAllowanceSnapshotSchema,
@@ -72,6 +86,11 @@ export interface RouterCliIo {
   stderr: (line: string) => void;
   /** Reads all of stdin; used by `restore --key-stdin`. Defaults to the process stdin. */
   readStdin?: () => Promise<Buffer>;
+  isTty?: boolean;
+  prompt?: (question: string) => Promise<string>;
+  connectHost?: typeof connectHost;
+  ociCliRunner?: OciCliRunner;
+  oracleDown?: (input: { yes?: boolean }) => Promise<{ status: string }>;
 }
 
 async function readProcessStdin(): Promise<Buffer> {
@@ -93,7 +112,7 @@ General:
   --help | help           Show this command reference
 
 Local journal, Tailscale peers, pairing, checkpoints & handoffs:
-  status                  [--journal-dir .work/router-journal]
+  status                  [--journal-dir .work/router-journal] [--oracle-dir <dir>]
   reconcile               --operation op_<hex> --summary "<reason>" [--journal-dir .work/router-journal]
   peers                   [--status-file <json>] [--include-offline] [--ssh-user agentrouter]
   pair                    (--ssh-target <user@host> | --codespace <name>) --agent <opencode|codex-cli|claude-code> [--ssh-port <p>] [--identity-file <path>] [--known-hosts-file <path>] [--session-name <name>]
@@ -102,7 +121,9 @@ Local journal, Tailscale peers, pairing, checkpoints & handoffs:
   handoff                 --workspace <dir> --target-workspace <dir> (--ssh-target <user@host> | --codespace <name>) --remote-spool <posix-dir> --key-file <0600-path> [--agent <none|opencode|codex-cli|claude-code>]
   move                    <workspace> <user@host> --key-file <0600-path> [--remote-workspace <posix-dir>] [--remote-spool <posix-dir>] [--remote-router <command>] [--agent <none|opencode|codex-cli|claude-code>] [--target-codex-home <posix-dir>] [--target-claude-config-dir <posix-dir>] [--target-opencode-url <url> --target-opencode-password-file <posix-path>] [--ssh-port <p>] [--identity-file <path>] [--known-hosts-file <path>] [--stop-source-pid <pid>] [--remove-source]
   setup                   <user@host> [--agent <none|claude-code>] [--claude-token-file <0600-path>] [--remote-dir <posix-dir>] [--remote-workspace <posix-dir>] [--session-name <name>] [--no-start] [--restart] [--ssh-port <p>] [--identity-file <path>] [--known-hosts-file <path>]
-  connect                 <user@host> [--remote-dir <posix-dir>] [--session-name <name>] [--ssh-port <p>] [--identity-file <path>] [--known-hosts-file <path>]
+  connect                 [<user@host>] [--remote-dir <posix-dir>] [--session-name <name>] [--ssh-port <p>] [--identity-file <path>] [--known-hosts-file <path>] [--oracle-dir <dir>]
+  init                    [--email <addr>] [--claude-token-file <0600-path>] [--region <r>] [--yes] [--oracle-dir <dir>]
+  down                    [--yes] [--oracle-dir <dir>]
   prune                   --store <dir> --keep-last <int> [--journal-dir .work/router-journal]
   mcp:doctor              --workspace <dir>
   migrate:simulate        [--workspace-key ws-sim]
@@ -128,6 +149,57 @@ Cloud allowance & worker lifecycle commands:
   hetzner:reconcile       --workspace-key <name> --token-file <0600-path>
   hetzner:fence           --workspace-key <name> --token-file <0600-path>
   hetzner:down            --workspace-key <name> --token-file <0600-path>`;
+
+async function promptLine(io: RouterCliIo, question: string): Promise<string> {
+  if (io.prompt) return io.prompt(question);
+  const readline = createInterface({ input: process.stdin, output: process.stderr });
+  try {
+    return await readline.question(question);
+  } finally {
+    readline.close();
+  }
+}
+
+function isInteractive(io: RouterCliIo): boolean {
+  return io.isTty ?? Boolean(process.stdin.isTTY);
+}
+
+function createOracleDependencies(
+  dir: string,
+  configPath: string,
+  profile: string,
+  io: RouterCliIo,
+): { deps: OracleDeps; close(): void } {
+  const inspect = createOciSdkReader(configPath, profile, 'session');
+  const onboard = createOciOnboardSdkGateway(configPath, profile, 'session');
+  return {
+    deps: {
+      dir,
+      onboard: onboard.gateway,
+      inspectReader: inspect.reader,
+      createGuardrailReader(compartmentId) {
+        const connection = createOciGuardrailSdkReader(configPath, compartmentId, profile, 'session');
+        return { reader: connection.reader, close: connection.close };
+      },
+      createCompute(compartmentId) {
+        const connection = createOciComputeSdkGateway(configPath, compartmentId, profile, 'session');
+        return { gateway: connection.gateway, close: connection.close };
+      },
+      confirm: async lines => {
+        for (const line of lines) io.stderr(line);
+        return (await promptLine(io, 'Continue? [y/N] ')).trim().toLowerCase() === 'y';
+      },
+      keygen: defaultOracleKeygen,
+      waitForSsh: defaultOracleWaitForSsh,
+      setup: defaultOracleSetup,
+      log: line => io.stderr(line),
+    },
+    close() {
+      inspect.close();
+      onboard.close();
+    },
+  };
+}
 
 async function readOwnerOnlySecretFile(filePath: string, label: string): Promise<Buffer> {
   const resolved = path.resolve(filePath);
@@ -244,6 +316,9 @@ export async function runRouterCli(argv: string[], io: RouterCliIo = defaultIo):
         'service-name': { type: 'string' },
         'max-ticks': { type: 'string', default: '3' },
         report: { type: 'string' },
+        email: { type: 'string' },
+        'oracle-dir': { type: 'string' },
+        yes: { type: 'boolean' },
         demo: { type: 'boolean' },
         'min-credit-usd': { type: 'string', default: '5' },
         'min-days': { type: 'string', default: '7' },
@@ -303,17 +378,73 @@ export async function runRouterCli(argv: string[], io: RouterCliIo = defaultIo):
       return 0;
     }
 
+    if (subcommand === 'init') {
+      let alertEmail = values.email;
+      if (!alertEmail) {
+        if (!isInteractive(io)) throw new Error('init requires --email (Oracle sends the budget alert there)');
+        alertEmail = (await promptLine(io, 'Oracle budget alert email: ')).trim();
+      }
+      alertEmail = oracleAlertEmailSchema.parse(alertEmail);
+      if (!values.yes && !isInteractive(io)) throw new Error('init requires --yes in non-interactive mode');
+      const dir = path.resolve(values['oracle-dir'] ?? path.join(homedir(), '.agent-router', 'oracle'));
+      const claudeToken = values['claude-token-file']
+        ? await loadOwnerOnlyClaudeToken(values['claude-token-file'])
+        : undefined;
+      const session = await ensureOciSession(
+        { dir, ...(values.region !== undefined ? { region: values.region } : {}) },
+        io.ociCliRunner,
+      );
+      const connection = createOracleDependencies(dir, session.configPath, session.profile, io);
+      try {
+        const result = await oracleInit({
+          alertEmail,
+          ...(claudeToken !== undefined ? { claudeToken } : {}),
+          ...(values.yes ? { yes: true } : {}),
+          ...(values.region !== undefined ? { region: values.region } : {}),
+        }, connection.deps);
+        io.stdout(JSON.stringify(result, null, 2));
+        return 0;
+      } finally {
+        connection.close();
+      }
+    }
+
+    if (subcommand === 'down') {
+      const dir = path.resolve(values['oracle-dir'] ?? path.join(homedir(), '.agent-router', 'oracle'));
+      if (!(await readOracleStatus(dir))) {
+        io.stdout(JSON.stringify({ status: 'NOTHING_TO_DELETE' }, null, 2));
+        return 0;
+      }
+      if (!values.yes && !isInteractive(io)) throw new Error('down requires --yes in non-interactive mode');
+      let result: { status: string };
+      if (io.oracleDown) {
+        result = await io.oracleDown(values.yes ? { yes: true } : {});
+      } else {
+        const session = await ensureOciSession({ dir }, io.ociCliRunner);
+        const connection = createOracleDependencies(dir, session.configPath, session.profile, io);
+        try {
+          result = await oracleDown(values.yes ? { yes: true } : {}, connection.deps);
+        } finally {
+          connection.close();
+        }
+      }
+      io.stdout(JSON.stringify(result, null, 2));
+      return result.status === 'DELETE_FAILED' ? 1 : 0;
+    }
+
     if (subcommand === 'status') {
       const operations = await journal.list();
       const blockingCount = operations.filter(
         op => op.status === 'PENDING' || op.status === 'NEEDS_RECONCILE',
       ).length;
+      const oracle = await readOracleStatus(values['oracle-dir']);
       io.stdout(
         JSON.stringify(
           {
             totalOperations: operations.length,
             blockingCount,
             operations,
+            ...(oracle ? { oracle } : {}),
           },
           null,
           2,
@@ -666,8 +797,18 @@ export async function runRouterCli(argv: string[], io: RouterCliIo = defaultIo):
 
     if (subcommand === 'connect') {
       const [target, ...extra] = positionals;
-      if (!target || extra.length > 0) throw new Error('connect requires <user@host>');
-      return await connectHost({
+      if (extra.length > 0) throw new Error('connect accepts at most one <user@host>');
+      if (!target) {
+        const dir = path.resolve(values['oracle-dir'] ?? path.join(homedir(), '.agent-router', 'oracle'));
+        const oracle = await readOracleStatus(dir);
+        if (!oracle?.ready || !oracle.publicIp) throw new Error('No Oracle VM found; run agent-router init');
+        return await (io.connectHost ?? connectHost)({
+          target: `agentrouter@${oracle.publicIp}`,
+          identityFile: path.join(dir, 'ssh', 'id_ed25519'),
+          knownHostsFile: path.join(dir, 'ssh', 'known_hosts'),
+        });
+      }
+      return await (io.connectHost ?? connectHost)({
         target,
         ...(values['remote-dir'] !== undefined ? { remoteDir: values['remote-dir'] } : {}),
         ...(values['session-name'] !== undefined ? { sessionName: values['session-name'] } : {}),

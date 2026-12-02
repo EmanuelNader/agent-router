@@ -4,7 +4,7 @@ Recorded 2026-11-17 on local macOS `arm64` (`Node 24.18.1`, `pnpm 11.25.0`, `oci
 
 | Check | Observed result | Scope |
 | --- | --- | --- |
-| Compartment quota parser (`evaluateQuotaStatements`) | PASS | Requires ordered `Zero compute-core quotas` before bounded `standard-a1-core-count` (`<= 4`), `standard-a1-memory-count` (`<= 24`), and `total-storage-gb` (`<= 200`); rejects `unset`, paid compute quotas, and missing caps |
+| Compartment quota parser (`evaluateQuotaStatements`) | PASS | Requires ordered `Zero compute-core quotas` before bounded `standard-a1-core-count` (`<= 4`), `standard-a1-memory-count` (`<= 24`, in the `compute-memory` family), and `total-storage-gb` (`<= 200`); rejects `unset`, paid compute quotas, and missing caps |
 | Monthly budget alert verifier (`evaluateBudgetAlerts`) | PASS | Requires `ACTIVE` `MONTHLY` budget covering target/root compartment with an `ACTIVE` `ACTUAL` or `FORECAST` alert rule `<= $5` and configured recipients |
 | Combined PAYG-safe preview (`pnpm guard:oci --demo`) | PASS (exit 0) | Returns `GUARDED_QUOTA_FITS` (`DEMO` provenance) with `provisioningAllowed: false` |
 | Compartment cap & storage enforcement (`--additional-instances 2`) | PASS (exit 2) | Blocks requests exceeding compartment caps or remaining regional free storage |

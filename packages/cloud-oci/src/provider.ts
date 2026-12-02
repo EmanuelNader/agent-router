@@ -27,6 +27,12 @@ export interface OciInstanceRecord {
 export interface SubnetSecurityInspection {
   subnetAvailable: boolean;
   ingressRuleCount: number;
+  ingressRules: {
+    protocol: string;
+    source: string;
+    tcpMin: number | null;
+    tcpMax: number | null;
+  }[];
 }
 
 export interface LaunchOciWorkerParams {
@@ -37,7 +43,7 @@ export interface LaunchOciWorkerParams {
   memoryInGBs: number;
   bootVolumeSizeInGBs: number;
   bootVolumeVpusPerGB: 10;
-  assignPublicIp: false;
+  assignPublicIp: boolean;
   subnetRef: string;
   imageRef: string;
   userDataBase64: string;
@@ -62,6 +68,7 @@ export interface OciComputeGateway {
   selectRegion(region: string): void;
   inspectSubnetSecurity(subnetRef: string): Promise<SubnetSecurityInspection>;
   listInstances(filter: { workspaceKey?: string; operationId?: string }): Promise<OciInstanceRecord[]>;
+  getInstancePublicIp(instanceId: string): Promise<string | null>;
   launchInstance(params: LaunchOciWorkerParams): Promise<OciInstanceRecord>;
   stopInstance(instanceId: string): Promise<OciInstanceRecord>;
   terminateInstance(params: TerminateOciWorkerParams): Promise<void>;
@@ -85,7 +92,9 @@ export interface ProvisionOciWorkerInput {
   request: DeploymentRequest;
   subnetRef: string;
   imageRef: string;
-  sshAuthorizedKey: string;
+  sshAuthorizedKey?: string;
+  access?: 'private' | 'public-ssh';
+  cloudInit?: { userDataBase64: string };
   opencodeVersion?: string;
   now?: Date;
 }
@@ -103,7 +112,7 @@ export type ProvisionOciWorkerResult =
       memoryGb: number;
       bootGb: number;
       bootVolumeVpusPerGB: 10;
-      assignPublicIp: false;
+      assignPublicIp: boolean;
     }
   | {
       status: 'OUT_OF_CAPACITY';
@@ -123,6 +132,9 @@ export class OciWorkerProvisioner {
   async provision(input: ProvisionOciWorkerInput): Promise<ProvisionOciWorkerResult> {
     const workspaceKey = workspaceKeySchema.parse(input.workspaceKey);
     const now = input.now ?? new Date();
+    if (input.sshAuthorizedKey === undefined && input.cloudInit === undefined) {
+      throw new Error('Provision requires sshAuthorizedKey or cloudInit');
+    }
 
     if (input.request.additionalInstances !== 1) {
       throw new Error('OciWorkerProvisioner launches exactly 1 single-writer worker per workspace');
@@ -147,16 +159,34 @@ export class OciWorkerProvisioner {
     if (!subnetSecurity.subnetAvailable) {
       throw new Error('SUBNET_UNAVAILABLE: worker subnet is not in AVAILABLE state');
     }
-    if (subnetSecurity.ingressRuleCount > 0) {
+    const access = input.access ?? 'private';
+    if (access === 'public-ssh') {
+      const sshRule = subnetSecurity.ingressRules[0];
+      if (
+        subnetSecurity.ingressRuleCount !== 1 ||
+        subnetSecurity.ingressRules.length !== 1 ||
+        sshRule?.protocol !== '6' ||
+        sshRule.source !== '0.0.0.0/0' ||
+        sshRule.tcpMin !== 22 ||
+        sshRule.tcpMax !== 22
+      ) {
+        throw new Error(
+          'UNSAFE_SUBNET_INGRESS_RULES: public-ssh requires exactly one TCP 22 ingress rule',
+        );
+      }
+    } else if (subnetSecurity.ingressRuleCount > 0) {
       throw new Error(
         `UNSAFE_SUBNET_INGRESS_RULES: expected 0 inbound security rules on worker subnet, found ${subnetSecurity.ingressRuleCount}`,
       );
     }
 
-    const userDataBase64 = encodeWorkerCloudInitBase64({
-      sshAuthorizedKey: input.sshAuthorizedKey,
-      ...(input.opencodeVersion ? { opencodeVersion: input.opencodeVersion } : {}),
-    });
+    const userDataBase64 =
+      input.cloudInit?.userDataBase64 ??
+      encodeWorkerCloudInitBase64({
+        sshAuthorizedKey: input.sshAuthorizedKey!,
+        ...(input.opencodeVersion ? { opencodeVersion: input.opencodeVersion } : {}),
+      });
+    const assignPublicIp = access === 'public-ssh';
 
     const operation = await this.journal.begin({
       kind: 'PROVISION',
@@ -181,7 +211,7 @@ export class OciWorkerProvisioner {
         memoryInGBs: input.request.memoryGb,
         bootVolumeSizeInGBs: input.request.bootGb,
         bootVolumeVpusPerGB: 10,
-        assignPublicIp: false,
+        assignPublicIp,
         subnetRef: input.subnetRef,
         imageRef: input.imageRef,
         userDataBase64,
@@ -211,7 +241,7 @@ export class OciWorkerProvisioner {
         memoryGb: input.request.memoryGb,
         bootGb: input.request.bootGb,
         bootVolumeVpusPerGB: 10,
-        assignPublicIp: false,
+        assignPublicIp,
       };
     } catch (err) {
       if (isOutOfCapacityError(err)) {
@@ -391,17 +421,27 @@ export type FaultInjectionMode = 'NONE' | 'CRASH_AFTER_CREATE' | 'OUT_OF_CAPACIT
  */
 export class InMemoryOciComputeGateway implements OciComputeGateway {
   private ingressRuleCount: number;
+  private readonly ingressRules: SubnetSecurityInspection['ingressRules'];
   private faultMode: FaultInjectionMode;
   private readonly instances = new Map<string, OciInstanceRecord>();
+  private readonly publicIps = new Map<string, string>();
   private readonly retryTokens = new Map<string, string>();
   private readonly bootVolumesByWorkspace = new Map<string, number>();
   private readonly orphanBootVolumesByWorkspace = new Map<string, number>();
   public launchCount = 0;
+  public lastLaunchParams: LaunchOciWorkerParams | null = null;
   public lastTerminateOptions: Omit<TerminateOciWorkerParams, 'instanceId'> | null = null;
   public selectedRegion: string | null = null;
 
-  constructor(options: { ingressRuleCount?: number; faultMode?: FaultInjectionMode } = {}) {
-    this.ingressRuleCount = options.ingressRuleCount ?? 0;
+  constructor(
+    options: {
+      ingressRuleCount?: number;
+      ingressRules?: SubnetSecurityInspection['ingressRules'];
+      faultMode?: FaultInjectionMode;
+    } = {},
+  ) {
+    this.ingressRules = options.ingressRules?.map(rule => ({ ...rule })) ?? [];
+    this.ingressRuleCount = options.ingressRules?.length ?? options.ingressRuleCount ?? 0;
     this.faultMode = options.faultMode ?? 'NONE';
   }
 
@@ -432,6 +472,7 @@ export class InMemoryOciComputeGateway implements OciComputeGateway {
     return {
       subnetAvailable: true,
       ingressRuleCount: this.ingressRuleCount,
+      ingressRules: this.ingressRules.map(rule => ({ ...rule })),
     };
   }
 
@@ -448,7 +489,12 @@ export class InMemoryOciComputeGateway implements OciComputeGateway {
     });
   }
 
+  async getInstancePublicIp(instanceId: string): Promise<string | null> {
+    return this.publicIps.get(instanceId) ?? null;
+  }
+
   async launchInstance(params: LaunchOciWorkerParams): Promise<OciInstanceRecord> {
+    this.lastLaunchParams = { ...params, freeformTags: { ...params.freeformTags } };
     if (this.faultMode === 'OUT_OF_CAPACITY') {
       const error = new Error('Out of host capacity for shape VM.Standard.A1.Flex') as Error & { serviceCode?: string };
       error.serviceCode = 'OutOfHostCapacity';
@@ -471,6 +517,9 @@ export class InMemoryOciComputeGateway implements OciComputeGateway {
       freeformTags: { ...params.freeformTags },
     };
     this.instances.set(instanceId, record);
+    if (params.assignPublicIp) {
+      this.publicIps.set(instanceId, `203.0.113.${((this.launchCount - 1) % 254) + 1}`);
+    }
     this.retryTokens.set(params.opcRetryToken, instanceId);
 
     const ws = params.freeformTags['agent-router-workspace'];

@@ -1,5 +1,5 @@
 import { common, core, identity } from 'oci-sdk';
-import { perRequestTimeout } from '../../cloud-readiness/src/oci-sdk.js';
+import { createOciAuthProvider, perRequestTimeout, type OciAuthKind } from '../../cloud-readiness/src/oci-sdk.js';
 import type {
   LaunchOciWorkerParams,
   OciComputeGateway,
@@ -36,11 +36,12 @@ export function createOciComputeSdkGateway(
   configPath: string,
   targetCompartmentId: string,
   profile = 'DEFAULT',
+  authKind: OciAuthKind = 'api-key',
 ) {
   if (!compartmentOcidPattern.test(targetCompartmentId)) {
     throw new Error('Invalid target compartment OCID');
   }
-  const auth = new common.ConfigFileAuthenticationDetailsProvider(configPath, profile);
+  const auth = createOciAuthProvider(configPath, profile, authKind);
   const configuration: common.ClientConfiguration = {
     retryConfiguration: common.NoRetryConfigurationDetails,
     httpOptions: perRequestTimeout(30_000),
@@ -112,14 +113,24 @@ export function createOciComputeSdkGateway(
       const subnet = subnetResponse.subnet;
       const subnetAvailable = String(subnet.lifecycleState) === 'AVAILABLE';
       let ingressRuleCount = 0;
+      const ingressRules: SubnetSecurityInspection['ingressRules'] = [];
       for (const securityListId of subnet.securityListIds ?? []) {
         const secResponse = await network.getSecurityList({ securityListId });
         if (String(secResponse.securityList.lifecycleState) !== 'AVAILABLE') {
-          return { subnetAvailable: false, ingressRuleCount: 0 };
+          return { subnetAvailable: false, ingressRuleCount: 0, ingressRules: [] };
         }
-        ingressRuleCount += secResponse.securityList.ingressSecurityRules.length;
+        const rules = secResponse.securityList.ingressSecurityRules;
+        ingressRuleCount += rules.length;
+        ingressRules.push(
+          ...rules.map(rule => ({
+            protocol: rule.protocol,
+            source: rule.source,
+            tcpMin: rule.tcpOptions?.destinationPortRange?.min ?? null,
+            tcpMax: rule.tcpOptions?.destinationPortRange?.max ?? null,
+          })),
+        );
       }
-      return { subnetAvailable, ingressRuleCount };
+      return { subnetAvailable, ingressRuleCount, ingressRules };
     },
 
     async listInstances(filter: { workspaceKey?: string; operationId?: string }): Promise<OciInstanceRecord[]> {
@@ -150,6 +161,19 @@ export function createOciComputeSdkGateway(
         if (page) seenPages.add(page);
       } while (page);
       return items;
+    },
+
+    async getInstancePublicIp(instanceId: string): Promise<string | null> {
+      const attachments = await compute.listVnicAttachments({
+        compartmentId: targetCompartmentId,
+        instanceId,
+      });
+      const attached = attachments.items.find(
+        item => String(item.lifecycleState) === 'ATTACHED' && item.vnicId,
+      );
+      if (!attached?.vnicId) return null;
+      const vnic = await network.getVnic({ vnicId: attached.vnicId });
+      return vnic.vnic.publicIp ?? null;
     },
 
     async launchInstance(params: LaunchOciWorkerParams): Promise<OciInstanceRecord> {
