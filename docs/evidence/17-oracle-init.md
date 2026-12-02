@@ -4,7 +4,7 @@ Milestone 2 is implemented and covered with injected readers, gateways, CLI runn
 
 The fake-based suite covers resource ordering and ownership tags, exact A1 quota statements, public TCP/22 networking, the locked-down SSH cloud-init payload, local key and state-file permissions, browser-session command construction, durable create/retry-token recovery, capacity fallback between fitting availability domains, readiness and setup, local-only status, and reverse-order teardown. The budget alert is not deleted independently; deleting its budget removes the alert and clears both saved state entries.
 
-Verification on Node 24.22.3 and pnpm 12.23.0: `pnpm typecheck` passed; `pnpm vitest run packages/cloud-oci packages/cli packages/host-ssh` passed with 228 tests and 2 skipped across 25 files; `pnpm check` passed with 914 tests and 3 skipped across 61 files.
+Verification on Node 24.22.3 and pnpm 12.23.0: `pnpm typecheck` passed; `pnpm vitest run packages/cloud-oci packages/cli packages/host-ssh` passed with 233 tests and 2 skipped across 25 files; `pnpm check` passed with 920 tests and 3 skipped across 61 files.
 
 The quota fix follows Oracle's [Compute quota documentation](https://docs.oracle.com/en-us/iaas/Content/Quotas/Concepts/resourcequotas_topic-Compute_Quotas.htm): `standard-a1-memory-count` belongs to `compute-memory`. The A1 memory cap is accepted only in that family, and positive unknown compute-memory limits fail closed.
 

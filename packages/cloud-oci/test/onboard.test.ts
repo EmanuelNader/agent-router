@@ -223,7 +223,7 @@ test('declining confirmation, unknown entitlement evidence, and an unmanaged nam
       { alertEmail: 'owner@example.com', yes: true },
       makeDeps(unknownDir, { onboard: unknownGateway, inspection: inspectionReader({ unknown: true }) }),
     ),
-  ).rejects.toThrow('ORACLE_FREE_TIER_UNAVAILABLE');
+  ).rejects.toThrow('ORACLE_A1_ALREADY_IN_USE');
   expect(unknownGateway.createCounts.compartment).toBe(0);
 
   const clashDir = join(await createDirectory(), 'clash');
@@ -302,6 +302,41 @@ test('adopts resources created before faults for every kind using stable retry t
     expect(onboard.createCounts[kind]).toBe(1);
     expect(ORACLE_RESOURCE_ORDER.every(resourceKind => onboard.createCounts[resourceKind] === 1)).toBe(true);
   }
+});
+
+test('down finds and deletes a compartment whose create response was lost', async () => {
+  const dir = join(await createDirectory(), 'oracle');
+  const onboard = new InMemoryOciOnboardGateway({ failAfterCreate: 'compartment' });
+  const deps = makeDeps(dir, { onboard });
+  await expect(oracleInit({ alertEmail: 'owner@example.com', yes: true }, deps)).rejects.toThrow(/after create/i);
+
+  const result = await oracleDown({ yes: true }, deps);
+
+  expect(result).toMatchObject({ status: 'DELETED' });
+  expect(onboard.callLog.some(call => call.operation === 'find' && call.kind === 'compartment')).toBe(true);
+  expect(onboard.callLog.filter(call => call.operation === 'delete').map(call => call.kind)).toEqual(['compartment']);
+  expect(await readOracleStatus(dir)).toBeNull();
+});
+
+test('down drops a pending retry token when its resource was never created', async () => {
+  const dir = join(await createDirectory(), 'oracle');
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  await writeFile(join(dir, 'state.json'), JSON.stringify({
+    schemaVersion: 1,
+    initId: `init_${'a'.repeat(32)}`,
+    region: 'us-ashburn-1',
+    alertEmail: 'owner@example.com',
+    resources: { compartment: { retryToken: 'rt_never_created' } },
+    ready: false,
+  }), { mode: 0o600 });
+  const onboard = new InMemoryOciOnboardGateway();
+
+  const result = await oracleDown({ yes: true }, makeDeps(dir, { onboard }));
+
+  expect(result).toMatchObject({ status: 'DELETED' });
+  expect(onboard.callLog.some(call => call.operation === 'find' && call.kind === 'compartment')).toBe(true);
+  expect(onboard.callLog.filter(call => call.operation === 'delete')).toEqual([]);
+  expect(await readOracleStatus(dir)).toBeNull();
 });
 
 test('reuses a READY instance without duplicate resources and tears down in reverse order', async () => {

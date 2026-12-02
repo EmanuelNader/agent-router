@@ -132,6 +132,27 @@ function resourceSpec(kind: OracleResourceKind, state: OracleState, tenancyId: s
   }
 }
 
+function resourceDependenciesReady(kind: OracleResourceKind, state: OracleState): boolean {
+  const id = (resource: OracleResourceKind) => state.resources[resource]?.id;
+  switch (kind) {
+    case 'compartment':
+    case 'quota':
+      return true;
+    case 'budget':
+    case 'vcn':
+      return Boolean(id('compartment'));
+    case 'budgetAlert':
+      return Boolean(id('budget'));
+    case 'internetGateway':
+    case 'securityList':
+      return Boolean(id('compartment') && id('vcn'));
+    case 'routeTable':
+      return Boolean(id('compartment') && id('vcn') && id('internetGateway'));
+    case 'subnet':
+      return Boolean(id('compartment') && id('vcn') && id('routeTable') && id('securityList'));
+  }
+}
+
 function fittingAvailabilityDomains(inspections: OciInspection[], now: () => Date): OciInspection[] {
   return inspections.filter(inspection => previewOciDeployment(inspection, request, now()).status === 'QUOTA_FITS');
 }
@@ -425,10 +446,28 @@ export async function oracleDown(input: { yes?: boolean }, deps: OracleDeps) {
   ]))) {
     return { status: 'CANCELLED' as const };
   }
-  const hasResourceIds = ORACLE_RESOURCE_ORDER.some(kind => Boolean(state.resources[kind]?.id));
-  if (hasResourceIds) {
+  const hasResourceEntries = ORACLE_RESOURCE_ORDER.some(kind => Boolean(state.resources[kind]));
+  if (hasResourceEntries) {
     if (!state.region) throw new Error('ORACLE_REGION_MISSING');
     deps.onboard.selectRegion(state.region);
+  }
+  const tenancyId = deps.onboard.tenancyId();
+  for (const kind of ORACLE_RESOURCE_ORDER) {
+    const resource = state.resources[kind];
+    if (!resource || resource.id) continue;
+    if (!resourceDependenciesReady(kind, state)) {
+      delete state.resources[kind];
+      await writeState(dir, state);
+      continue;
+    }
+    const found = await deps.onboard.find(resourceSpec(kind, state, tenancyId), state.initId);
+    if (found.managed.length > 1) throw new Error(`ORACLE_AMBIGUOUS_RESOURCE: ${kind}`);
+    if (found.managed.length === 1) {
+      state.resources[kind] = { ...resource, id: found.managed[0]! };
+    } else {
+      delete state.resources[kind];
+    }
+    await writeState(dir, state);
   }
   const compartmentId = state.resources.compartment?.id;
   if (compartmentId) {
