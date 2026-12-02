@@ -110,6 +110,25 @@ test('targetless connect reads Oracle state and attaches with pinned SSH files',
   });
 });
 
+test('down returns failure only for a DELETE_FAILED result', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'router-cli-oracle-down-'));
+  tempDirs.push(root);
+  const oracleDir = join(root, 'oracle');
+  await mkdir(oracleDir, { mode: 0o700 });
+  await writeFile(join(oracleDir, 'state.json'), JSON.stringify(oracleState()), { mode: 0o600 });
+
+  for (const status of ['DELETE_FAILED', 'DELETED', 'CANCELLED', 'NOTHING_TO_DELETE'] as const) {
+    const capture = captureIo();
+    const exitCode = await runRouterCli(['down', '--yes', '--oracle-dir', oracleDir], {
+      ...capture.io,
+      oracleDown: async () => ({ status }),
+      ociCliRunner: { async run() { return { code: 127, stdout: '' }; } },
+    });
+    expect(exitCode).toBe(status === 'DELETE_FAILED' ? 1 : 0);
+    expect(JSON.parse(capture.out.join('\n'))).toEqual({ status });
+  }
+});
+
 test('setup refuses agents outside the supported setup scope', async () => {
   const capture = captureIo();
   expect(await runRouterCli(['setup', 'user@host.example', '--agent', 'opencode'], capture.io)).toBe(1);

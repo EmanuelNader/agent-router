@@ -16,14 +16,17 @@ test('waits for strict SSH and then waits for cloud-init', async () => {
     knownHostsFile: '/home/test/.agent-router/oracle/ssh/known_hosts',
   }, { createTransport: timeoutMs => { timeouts.push(timeoutMs); return transport; } });
 
-  expect(commands).toEqual([['true'], ['cloud-init', 'status', '--wait']]);
+  expect(commands).toEqual([
+    ['true'],
+    ['sh', '-c', 'cloud-init status --wait >/dev/null 2>&1; rc=$?; [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ]'],
+  ]);
   expect(timeouts).toEqual([15_000, 15 * 60_000]);
 });
 
 test('reports cloud-init failure after SSH becomes available', async () => {
   const transport: OracleReadinessTransport = {
     async runRemoteCommand(command) {
-      if (command[0] === 'cloud-init') throw new Error('remote command returned nonzero');
+      if (command[0] === 'sh') throw new Error('remote command returned nonzero');
       return { stdout: '' };
     },
   };

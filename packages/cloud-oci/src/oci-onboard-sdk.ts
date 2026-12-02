@@ -128,7 +128,6 @@ export function createOciOnboardSdkGateway(
           const items = await listAll(page =>
             identityClient.listCompartments({
               compartmentId: tenancyId,
-              compartmentIdInSubtree: true,
               name,
               ...(page ? { page } : {}),
             }),
@@ -327,7 +326,8 @@ export function createOciOnboardSdkGateway(
 
     async waitReady(kind: OracleResourceKind, id: string) {
       if (kind === 'budgetAlert') return;
-      for (let attempt = 0; attempt < maxWaitAttempts; attempt += 1) {
+      const attempts = kind === 'compartment' ? 120 : maxWaitAttempts;
+      for (let attempt = 0; attempt < attempts; attempt += 1) {
         try {
           if (readyStates.has(await getLifecycleState(kind, id))) return;
         } catch (err) {

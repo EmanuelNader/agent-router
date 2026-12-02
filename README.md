@@ -2,7 +2,7 @@
 
 Local-first CLI and TypeScript toolkit to run isolated coding agents on your own compute (`OCI Always Free / PAYG-safe`, `SSH` / `Hetzner` VPSes, `AWS Free Plan`), guard against surprise cloud bills, and move unfinished workspaces + settled conversations cleanly across `laptop ↔ VPS ↔ cloud`.
 
-**Version: `1.0.0` local engineering candidate; verified local engineering release.** The latest full check passes **911 tests with 3 skipped** (61 test files passed, 3 skipped). Executable benchmark gates cover portable v3 checkpoints, MCP portability, ACP v1 cold resume, Fly lifecycle contracts, **642 adversarial vectors**, real local multi-hop E2E, build checks, and release evidence. See [current evidence](docs/evidence/08-v1-benchmark.md) and [execution plan](docs/plans/agent-router-execution-plan.md).
+**Version: `1.0.0` local engineering candidate; verified local engineering release.** The latest full check passes **914 tests with 3 skipped** (61 test files passed, 3 skipped). Executable benchmark gates cover portable v3 checkpoints, MCP portability, ACP v1 cold resume, Fly lifecycle contracts, **642 adversarial vectors**, real local multi-hop E2E, build checks, and release evidence. See [current evidence](docs/evidence/08-v1-benchmark.md) and [execution plan](docs/plans/agent-router-execution-plan.md).
 
 Compatibility is observed against OpenCode **2.4.2**, Codex CLI **0.172.0**, and Claude Code **2.1.329**. v3 snapshots materialize linked Git worktrees through a temporary Git bundle and reconstruct staged content independently; dirty/untracked files and confined relative symlinks survive restoration after source deletion. Configurable basename exclusions default to `node_modules`, `.pnpm-store`, and `.work`; excluding tracked content blocks capture.
 
@@ -84,7 +84,7 @@ agent-router connect
 agent-router down
 ```
 
-`init` opens the OCI browser login when needed, then creates a dedicated compartment, quota, $1 monthly budget alert, VCN, public subnet and Ubuntu 24.04 Arm VM (2 OCPU / 12 GB / 50 GB boot). The VM gets a public IP; SSH port 22 is open to the internet, but login is key-only with root and password access disabled. `status` shows the saved Oracle state locally; use `--oracle-dir` on these commands to choose another state directory. This has only been tested with fakes, not against a real Oracle account. See [Oracle init evidence](docs/evidence/17-oracle-init.md).
+`init` opens the OCI browser login when needed, then creates a dedicated compartment, quota, $1 monthly budget alert, VCN, public subnet and Ubuntu 24.04 Arm VM (2 OCPU / 12 GB / 50 GB boot). The VM gets a public IP; SSH port 22 is open to the internet, but login is key-only with root and password access disabled. The VM user `agentrouter` has no sudo, so the agent can't install system packages. `status` shows the saved Oracle state locally; use `--oracle-dir` on these commands to choose another state directory. This has only been tested with fakes, not against a real Oracle account. See [Oracle init evidence](docs/evidence/17-oracle-init.md).
 
 ## Optional cloud inspection
 

@@ -265,11 +265,57 @@ test('reuses a READY instance without duplicate resources and tears down in reve
   expect(result).toMatchObject({ status: 'DELETED' });
   expect(onboard.callLog.slice(deletionStart).filter(call => call.operation === 'delete').map(call => call.kind))
     .toEqual([...ORACLE_RESOURCE_ORDER].reverse().filter(kind => kind !== 'budgetAlert'));
+  const deletionCalls = onboard.callLog.slice(deletionStart);
+  const selectRegionIndex = deletionCalls.findIndex(call =>
+    call.operation === 'selectRegion' && call.region === 'us-ashburn-1',
+  );
+  const firstDeleteIndex = deletionCalls.findIndex(call => call.operation === 'delete');
+  expect(selectRegionIndex).toBeGreaterThanOrEqual(0);
+  expect(selectRegionIndex).toBeLessThan(firstDeleteIndex);
   expect(onboard.callLog.slice(deletionStart).filter(call =>
     call.kind === 'budgetAlert' && (call.operation === 'delete' || call.operation === 'waitDeleted'),
   )).toEqual([]);
   expect(await readOracleStatus(dir)).toBeNull();
   await expect(lstat(join(dir, 'oci', 'config'))).resolves.toBeDefined();
+});
+
+test('requires the saved region before deleting any Oracle resources', async () => {
+  const dir = join(await createDirectory(), 'oracle');
+  const onboard = new InMemoryOciOnboardGateway();
+  const deps = makeDeps(dir, { onboard });
+  await oracleInit({ alertEmail: 'owner@example.com', yes: true }, deps);
+
+  const state = JSON.parse(await readFile(join(dir, 'state.json'), 'utf8')) as {
+    region: string | null;
+    resources: Record<string, { id: string }>;
+  };
+  state.region = null;
+  state.resources = { subnet: state.resources.subnet! };
+  await writeFile(join(dir, 'state.json'), JSON.stringify(state), { mode: 0o600 });
+
+  const deletionStart = onboard.callLog.length;
+  await expect(oracleDown({ yes: true }, deps)).rejects.toThrow('ORACLE_REGION_MISSING');
+  expect(onboard.callLog.slice(deletionStart).some(call => call.operation === 'delete')).toBe(false);
+});
+
+test('clears ready state after worker teardown even when a network deletion fails', async () => {
+  class FailingSubnetDeleteGateway extends InMemoryOciOnboardGateway {
+    failSubnetDelete = false;
+
+    override async delete(kind: Parameters<InMemoryOciOnboardGateway['delete']>[0], id: string) {
+      if (this.failSubnetDelete && kind === 'subnet') throw new Error('SIMULATED_SUBNET_DELETE_FAILURE');
+      await super.delete(kind, id);
+    }
+  }
+
+  const dir = join(await createDirectory(), 'oracle');
+  const onboard = new FailingSubnetDeleteGateway();
+  const deps = makeDeps(dir, { onboard });
+  await oracleInit({ alertEmail: 'owner@example.com', yes: true }, deps);
+  onboard.failSubnetDelete = true;
+
+  await expect(oracleDown({ yes: true }, deps)).rejects.toThrow('SIMULATED_SUBNET_DELETE_FAILURE');
+  expect(await readOracleStatus(dir)).toMatchObject({ ready: false, publicIp: null });
 });
 
 test('keeps state when worker teardown detects a leaked boot volume', async () => {

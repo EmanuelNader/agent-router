@@ -90,6 +90,7 @@ export interface RouterCliIo {
   prompt?: (question: string) => Promise<string>;
   connectHost?: typeof connectHost;
   ociCliRunner?: OciCliRunner;
+  oracleDown?: (input: { yes?: boolean }) => Promise<{ status: string }>;
 }
 
 async function readProcessStdin(): Promise<Buffer> {
@@ -415,15 +416,20 @@ export async function runRouterCli(argv: string[], io: RouterCliIo = defaultIo):
         return 0;
       }
       if (!values.yes && !isInteractive(io)) throw new Error('down requires --yes in non-interactive mode');
-      const session = await ensureOciSession({ dir }, io.ociCliRunner);
-      const connection = createOracleDependencies(dir, session.configPath, session.profile, io);
-      try {
-        const result = await oracleDown(values.yes ? { yes: true } : {}, connection.deps);
-        io.stdout(JSON.stringify(result, null, 2));
-        return 0;
-      } finally {
-        connection.close();
+      let result: { status: string };
+      if (io.oracleDown) {
+        result = await io.oracleDown(values.yes ? { yes: true } : {});
+      } else {
+        const session = await ensureOciSession({ dir }, io.ociCliRunner);
+        const connection = createOracleDependencies(dir, session.configPath, session.profile, io);
+        try {
+          result = await oracleDown(values.yes ? { yes: true } : {}, connection.deps);
+        } finally {
+          connection.close();
+        }
       }
+      io.stdout(JSON.stringify(result, null, 2));
+      return result.status === 'DELETE_FAILED' ? 1 : 0;
     }
 
     if (subcommand === 'status') {

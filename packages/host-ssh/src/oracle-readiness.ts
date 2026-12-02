@@ -37,7 +37,11 @@ export async function waitForOracleSsh(
   }
   if (!connected) throw new Error('ORACLE_SSH_TIMEOUT');
   try {
-    await createTransport(15 * 60_000).runRemoteCommand(['cloud-init', 'status', '--wait']);
+    await createTransport(15 * 60_000).runRemoteCommand([
+      'sh',
+      '-c',
+      'cloud-init status --wait >/dev/null 2>&1; rc=$?; [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ]',
+    ]);
   } catch {
     throw new Error('ORACLE_CLOUD_INIT_FAILED');
   }

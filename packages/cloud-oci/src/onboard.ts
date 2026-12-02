@@ -372,6 +372,11 @@ export async function oracleDown(input: { yes?: boolean }, deps: OracleDeps) {
   ]))) {
     return { status: 'CANCELLED' as const };
   }
+  const hasResourceIds = ORACLE_RESOURCE_ORDER.some(kind => Boolean(state.resources[kind]?.id));
+  if (hasResourceIds) {
+    if (!state.region) throw new Error('ORACLE_REGION_MISSING');
+    deps.onboard.selectRegion(state.region);
+  }
   const compartmentId = state.resources.compartment?.id;
   if (compartmentId) {
     deps.log('Tearing down the Oracle worker and checking for leaked resources...');
@@ -380,6 +385,9 @@ export async function oracleDown(input: { yes?: boolean }, deps: OracleDeps) {
       if (!state.region) throw new Error('ORACLE_REGION_MISSING');
       compute.gateway.selectRegion(state.region);
       await new OciWorkerProvisioner({ journal: new OperationJournal(join(dir, 'journal')), gateway: compute.gateway }).teardown('oracle');
+      state.ready = false;
+      delete state.instance;
+      await writeState(dir, state);
     } finally { compute.close(); }
   }
   for (const kind of [...ORACLE_RESOURCE_ORDER].reverse()) {
