@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { expect, test } from 'vitest';
 import {
   evaluateBudgetAlerts,
@@ -42,6 +43,19 @@ const safeStatements = [
   'Set compute-memory quota standard-a1-memory-count to 12 in compartment agent-router-workers',
   'Set block-storage quota total-storage-gb to 200 in compartment agent-router-workers',
 ];
+
+test('verifies the checked-in PAYG compartment quota caps', async () => {
+  const caps = await readFile(new URL('../../../infra/oci/payg-compartment-quota.txt', import.meta.url), 'utf8');
+  const lines = caps.trim().split(/\r?\n/);
+
+  expect(evaluateQuotaStatements(lines, 'agent-router-workers')).toEqual({
+    status: 'VERIFIED',
+    zeroedOtherComputeShapes: true,
+    maxA1Ocpus: 2,
+    maxA1MemoryGb: 12,
+    maxStorageGb: 200,
+  });
+});
 
 test('accepts ordered Always-Free compartment quota caps and rejects missing or over-permissive rules', () => {
   expect(evaluateQuotaStatements(safeStatements, 'agent-router-workers')).toEqual({
