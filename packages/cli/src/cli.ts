@@ -40,8 +40,13 @@ import {
 import { moveWorkspaceToHost } from '../../host-ssh/src/move.js';
 import { identifyStoppableProcess, stopProcess } from '../../host-ssh/src/stop-process.js';
 import { pairingAgentKindSchema, runRemotePairingOverSsh } from '../../host-ssh/src/pairing.js';
+import { connectHost, setupHost } from '../../host-ssh/src/setup.js';
 import { discoverTailscalePeers } from '../../host-ssh/src/tailscale.js';
-import { LoopbackHostTransport, SshCliTransport } from '../../host-ssh/src/transport.js';
+import {
+  LoopbackHostTransport,
+  SshCliTransport,
+  validateRemotePosixDirectory,
+} from '../../host-ssh/src/transport.js';
 import {
   captureAgentCheckpoint,
   restoreAgentCheckpoint,
@@ -96,6 +101,8 @@ Local journal, Tailscale peers, pairing, checkpoints & handoffs:
   restore                 --checkpoint chk_<hex> --target <dir> --store <dir> (--key-file <0600-path> | --key-stdin) [--agent <none|opencode|codex-cli|claude-code>] [--opencode-url <url> --opencode-password-file <0600-path>] [--codex-home <dir>] [--claude-config-dir <dir>]
   handoff                 --workspace <dir> --target-workspace <dir> (--ssh-target <user@host> | --codespace <name>) --remote-spool <posix-dir> --key-file <0600-path> [--agent <none|opencode|codex-cli|claude-code>]
   move                    <workspace> <user@host> --key-file <0600-path> [--remote-workspace <posix-dir>] [--remote-spool <posix-dir>] [--remote-router <command>] [--agent <none|opencode|codex-cli|claude-code>] [--target-codex-home <posix-dir>] [--target-claude-config-dir <posix-dir>] [--target-opencode-url <url> --target-opencode-password-file <posix-path>] [--ssh-port <p>] [--identity-file <path>] [--known-hosts-file <path>] [--stop-source-pid <pid>] [--remove-source]
+  setup                   <user@host> [--agent <none|claude-code>] [--claude-token-file <0600-path>] [--remote-dir <posix-dir>] [--remote-workspace <posix-dir>] [--session-name <name>] [--no-start] [--restart] [--ssh-port <p>] [--identity-file <path>] [--known-hosts-file <path>]
+  connect                 <user@host> [--remote-dir <posix-dir>] [--session-name <name>] [--ssh-port <p>] [--identity-file <path>] [--known-hosts-file <path>]
   prune                   --store <dir> --keep-last <int> [--journal-dir .work/router-journal]
   mcp:doctor              --workspace <dir>
   migrate:simulate        [--workspace-key ws-sim]
@@ -154,6 +161,14 @@ async function loadOwnerOnlyApiToken(tokenFilePath: string): Promise<string> {
   return raw;
 }
 
+async function loadOwnerOnlyClaudeToken(tokenFilePath: string): Promise<string> {
+  const raw = (await readOwnerOnlySecretFile(tokenFilePath, 'Claude Code token file')).toString('utf8').trim();
+  if (!raw || /[\s\0]/.test(raw)) {
+    throw new Error('Claude Code token file must contain a single non-empty token');
+  }
+  return raw;
+}
+
 function scrubMessage(message: string): string {
   return message.replace(/ocid1\.[a-z0-9._-]+/gi, '[REDACTED_OCID]');
 }
@@ -178,7 +193,7 @@ export async function runRouterCli(argv: string[], io: RouterCliIo = defaultIo):
   try {
     const { values, positionals } = parseArgs({
       args: rest,
-      allowPositionals: subcommand === 'move',
+      allowPositionals: ['move', 'setup', 'connect'].includes(subcommand),
       options: {
         'journal-dir': { type: 'string', default: '.work/router-journal' },
         operation: { type: 'string' },
@@ -210,8 +225,12 @@ export async function runRouterCli(argv: string[], io: RouterCliIo = defaultIo):
         'identity-file': { type: 'string' },
         'known-hosts-file': { type: 'string' },
         'remote-spool': { type: 'string' },
+        'remote-dir': { type: 'string' },
         'remote-workspace': { type: 'string' },
-        'remote-router': { type: 'string', default: 'agent-router' },
+        'remote-router': { type: 'string' },
+        'claude-token-file': { type: 'string' },
+        'no-start': { type: 'boolean' },
+        restart: { type: 'boolean' },
         'remove-source': { type: 'boolean' },
         'stop-source-pid': { type: 'string' },
         'key-stdin': { type: 'boolean' },
@@ -617,6 +636,49 @@ export async function runRouterCli(argv: string[], io: RouterCliIo = defaultIo):
       }
     }
 
+    if (subcommand === 'setup') {
+      const [target, ...extra] = positionals;
+      if (!target || extra.length > 0) throw new Error('setup requires <user@host>');
+      if (values.agent !== 'none' && values.agent !== 'claude-code') {
+        throw new Error('setup supports --agent claude-code or none for now');
+      }
+      const claudeToken = values['claude-token-file']
+        ? await loadOwnerOnlyClaudeToken(values['claude-token-file'])
+        : undefined;
+      const result = await setupHost({
+        target,
+        agent: values.agent,
+        ...(claudeToken !== undefined ? { claudeToken } : {}),
+        ...(values['remote-dir'] !== undefined ? { remoteDir: values['remote-dir'] } : {}),
+        ...(values['remote-workspace'] !== undefined ? { remoteWorkspace: values['remote-workspace'] } : {}),
+        ...(values['session-name'] !== undefined ? { sessionName: values['session-name'] } : {}),
+        noStart: values['no-start'] === true,
+        restart: values.restart === true,
+        ...(values['ssh-port'] !== undefined ? { port: Number(values['ssh-port']) } : {}),
+        ...(values['identity-file'] !== undefined ? { identityFile: path.resolve(values['identity-file']) } : {}),
+        ...(values['known-hosts-file'] !== undefined
+          ? { knownHostsFile: path.resolve(values['known-hosts-file']) }
+          : {}),
+      });
+      io.stdout(JSON.stringify(result, null, 2));
+      return 0;
+    }
+
+    if (subcommand === 'connect') {
+      const [target, ...extra] = positionals;
+      if (!target || extra.length > 0) throw new Error('connect requires <user@host>');
+      return await connectHost({
+        target,
+        ...(values['remote-dir'] !== undefined ? { remoteDir: values['remote-dir'] } : {}),
+        ...(values['session-name'] !== undefined ? { sessionName: values['session-name'] } : {}),
+        ...(values['ssh-port'] !== undefined ? { port: Number(values['ssh-port']) } : {}),
+        ...(values['identity-file'] !== undefined ? { identityFile: path.resolve(values['identity-file']) } : {}),
+        ...(values['known-hosts-file'] !== undefined
+          ? { knownHostsFile: path.resolve(values['known-hosts-file']) }
+          : {}),
+      });
+    }
+
     if (subcommand === 'move') {
       const [workspaceArg, hostArg, ...extra] = positionals;
       if (!workspaceArg || !hostArg || extra.length > 0 || !values['key-file']) {
@@ -659,12 +721,27 @@ export async function runRouterCli(argv: string[], io: RouterCliIo = defaultIo):
       };
       let remoteSpool = values['remote-spool'];
       let remoteWorkspace = values['remote-workspace'];
-      if (!remoteSpool || !remoteWorkspace) {
+      let remoteRouter = values['remote-router'];
+      if (!remoteSpool || !remoteWorkspace || remoteRouter === undefined) {
         // Defaults live under the remote login directory, which only the remote host knows.
         const probe = new SshCliTransport({ ...connection, remoteSpoolDirectory: '/var/lib/agent-router/spool' });
-        const home = (await probe.runRemoteCommand(['pwd'])).stdout.trim();
-        remoteSpool ??= path.posix.join(home, '.agent-router', 'spool');
-        remoteWorkspace ??= path.posix.join(home, path.basename(workspace));
+        const homeOutput = (await probe.runRemoteCommand(['pwd'])).stdout.trim();
+        let home: string | undefined;
+        if (!remoteSpool || !remoteWorkspace) {
+          home = validateRemotePosixDirectory(homeOutput);
+          remoteSpool ??= path.posix.join(home, '.agent-router', 'spool');
+          remoteWorkspace ??= path.posix.join(home, path.basename(workspace));
+        }
+        if (remoteRouter === undefined) {
+          try {
+            const routerHome = home ?? validateRemotePosixDirectory(homeOutput);
+            const managedRouter = path.posix.join(routerHome, '.agent-router', 'bin', 'agent-router');
+            await probe.runRemoteCommand(['test', '-x', managedRouter]);
+            remoteRouter = managedRouter;
+          } catch {
+            remoteRouter = 'agent-router';
+          }
+        }
       }
       const result = await moveWorkspaceToHost({
         workspaceKey: wsKey,
@@ -674,7 +751,7 @@ export async function runRouterCli(argv: string[], io: RouterCliIo = defaultIo):
         agent: captureAgent,
         transport: new SshCliTransport({ ...connection, remoteSpoolDirectory: remoteSpool, timeoutMs: 10 * 60_000 }),
         routerVersion: ROUTER_CLI_VERSION,
-        remoteRouter: values['remote-router'],
+        remoteRouter: remoteRouter!,
         remoteWorkspace,
         remoteSpool,
         remoteAgentArgs,

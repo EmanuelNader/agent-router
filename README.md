@@ -2,7 +2,7 @@
 
 Local-first CLI and TypeScript toolkit to run isolated coding agents on your own compute (`OCI Always Free / PAYG-safe`, `SSH` / `Hetzner` VPSes, `AWS Free Plan`), guard against surprise cloud bills, and move unfinished workspaces + settled conversations cleanly across `laptop ↔ VPS ↔ cloud`.
 
-**Version: `1.0.0` local engineering candidate; verified local engineering release.** The latest full check passes **817 tests with zero skipped files**. Executable benchmark gates cover portable v3 checkpoints, MCP portability, ACP v1 cold resume, Fly lifecycle contracts, **642 adversarial vectors**, real local multi-hop E2E, build checks, and release evidence. See [current evidence](docs/evidence/08-v1-benchmark.md) and [execution plan](docs/plans/agent-router-execution-plan.md).
+**Version: `1.0.0` local engineering candidate; verified local engineering release.** The latest full check passes **873 tests with 3 skipped** (57 test files passed, 3 skipped). Executable benchmark gates cover portable v3 checkpoints, MCP portability, ACP v1 cold resume, Fly lifecycle contracts, **642 adversarial vectors**, real local multi-hop E2E, build checks, and release evidence. See [current evidence](docs/evidence/08-v1-benchmark.md) and [execution plan](docs/plans/agent-router-execution-plan.md).
 
 Compatibility is observed against OpenCode **2.4.2**, Codex CLI **0.172.0**, and Claude Code **2.1.329**. v3 snapshots materialize linked Git worktrees through a temporary Git bundle and reconstruct staged content independently; dirty/untracked files and confined relative symlinks survive restoration after source deletion. Configurable basename exclusions default to `node_modules`, `.pnpm-store`, and `.work`; excluding tracked content blocks capture.
 
@@ -12,7 +12,7 @@ Fly is a paid scale-to-zero candidate for an existing owned Machine, with fresh 
 
 ## Run the local proof
 
-Requires Node 24, pnpm 11.25.0, Git, native Codex/Claude binaries at the verified versions, OpenSSH (`sshd`, `ssh`, `scp`), restic 0.19.x (other release lines are refused), and a working local Docker engine supporting Linux ARM64. No cloud account or model API key is needed. The full benchmark requires Linux proofs; missing tools fail the gates.
+Requires Node 24, pnpm 12.23.0, Git, native Codex/Claude binaries at the verified versions, OpenSSH (`sshd`, `ssh`, `scp`), restic 0.19.x (other release lines are refused), and a working local Docker engine supporting Linux ARM64. No cloud account or model API key is needed. The full benchmark requires Linux proofs; missing tools fail the gates.
 
 Prepare both Linux images on your verification engine before running the full suite:
 
@@ -53,7 +53,7 @@ Each run uses private temporary directories under ignored `.work/`, a generated 
 agent-router move ./project user@host --key-file ./move.key
 ```
 
-`move` captures an encrypted checkpoint, uploads it over SSH, and has the Agent Router on the remote host restore it. The remote host must already have the same Agent Router version installed (`--remote-router <command>` if it is not on the remote `PATH`); `move` refuses otherwise. The encryption key is sent on the SSH session's stdin for the restore and is not written to the remote disk.
+`move` captures an encrypted checkpoint, uploads it over SSH, and has the Agent Router on the remote host restore it. The remote host must already have the same Agent Router version installed (`--remote-router <command>` if needed); when the option is omitted, `move` checks `<remote login directory>/.agent-router/bin/agent-router` before falling back to `agent-router` on `PATH`. The encryption key is sent on the SSH session's stdin for the restore and is not written to the remote disk.
 
 - Defaults: the workspace is restored to `<remote login directory>/<workspace name>` and the checkpoint is spooled under `<remote login directory>/.agent-router/spool`. Override with `--remote-workspace` and `--remote-spool`.
 - Agent history: `--agent claude-code --claude-config-dir <local> --target-claude-config-dir <remote>`, `--agent codex-cli --codex-home <local> --target-codex-home <remote>`, or `--agent opencode` with the local and `--target-opencode-*` options. Stop the agent first, or pass `--stop-source-pid`.
@@ -62,6 +62,17 @@ agent-router move ./project user@host --key-file ./move.key
 - A failure before the remote restore starts leaves the source untouched. A failure after it starts is recorded as `NEEDS_RECONCILE`: check the remote workspace, then run `agent-router reconcile`.
 
 See [move evidence](docs/evidence/13-move-command.md).
+
+## Set up a VPS
+
+For an SSH-reachable Linux host with trusted host keys and non-interactive SSH key authentication, install Agent Router and Claude Code, then attach to the dedicated tmux session:
+
+```sh
+agent-router setup user@host --agent claude-code
+agent-router connect user@host
+```
+
+Setup defaults to `~/.agent-router` and `~/workspace` on the host. Rerun setup with `--restart` to apply a new token or workspace to a running session. Use the same `--ssh-port`, `--identity-file`, and `--known-hosts-file` options on both commands when needed. See [setup evidence](docs/evidence/16-setup-command.md) for the observed checks and limitations.
 
 ## Optional cloud inspection
 

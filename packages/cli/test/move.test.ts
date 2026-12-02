@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { access, chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { afterEach, expect, test } from 'vitest';
 import { runRouterCli } from '../src/cli.js';
@@ -77,6 +77,102 @@ test.skipIf(!isLocalSshdAvailable())('move restores the workspace on the remote 
   expect(f.err.join('')).toContain('REMOTE_WORKSPACE_EXISTS_OR_UNREADABLE');
   expect(await f.journal.listBlocking()).toEqual([]);
 }, 120_000);
+
+test('move probes the remote home and prefers its managed Agent Router when no override is given', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'router-move-router-discovery-'));
+  cleanup.push(() => rm(root, { recursive: true, force: true }));
+  const fakeBin = join(root, 'bin');
+  const sshLog = join(root, 'ssh.log');
+  const managedRouter = '/home/remote-user/.agent-router/bin/agent-router';
+  const managedRouterMarker = join(root, 'managed-router-executable');
+  const invalidHomeMarker = join(root, 'invalid-home');
+  await mkdir(fakeBin, { recursive: true });
+  const fakeSsh = join(fakeBin, 'ssh');
+  await writeFile(
+    fakeSsh,
+    `#!/bin/sh
+set -eu
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--" ]; then shift; break; fi
+  shift
+done
+target="$1"
+shift
+printf '%s\\n' "$*" >> '${sshLog}'
+case "$1" in
+  pwd)
+    if [ -f '${invalidHomeMarker}' ]; then printf '%s\\n' '/'; else printf '%s\\n' '/home/remote-user'; fi
+    exit 0
+    ;;
+  test)
+    if [ -f '${managedRouterMarker}' ] && [ "$3" = '${managedRouter}' ]; then exit 0; fi
+    exit 1
+    ;;
+  '${managedRouter}') exit 1 ;;
+  agent-router) exit 1 ;;
+  *) exit 1 ;;
+esac
+`,
+    { mode: 0o700 },
+  );
+  await chmod(fakeSsh, 0o700);
+  const previousPath = process.env.PATH;
+  process.env.PATH = `${fakeBin}${previousPath ? `${delimiter}${previousPath}` : ''}`;
+
+  try {
+    const runMove = async (name: string) => {
+      const workspace = join(root, `workspace-${name}`);
+      const keyFile = join(root, `move-${name}.key`);
+      await mkdir(workspace, { recursive: true });
+      await writeFile(join(workspace, 'fixture.txt'), 'move fixture\n');
+      await writeFile(keyFile, randomBytes(32).toString('hex'), { mode: 0o600 });
+      const out: string[] = [];
+      const err: string[] = [];
+      const exitCode = await runRouterCli(
+        [
+          'move',
+          workspace,
+          'user@remote.example',
+          '--key-file',
+          keyFile,
+          '--journal-dir',
+          join(root, `journal-${name}`),
+          '--remote-spool',
+          '/tmp/router-move-spool',
+          '--remote-workspace',
+          '/tmp/router-move-workspace',
+        ],
+        { stdout: line => out.push(line), stderr: line => err.push(line) },
+      );
+      expect(exitCode).toBe(1);
+      expect(err.join('\n')).toContain('REMOTE_ROUTER_UNAVAILABLE');
+      expect(out).toEqual([]);
+    };
+
+    await runMove('fallback');
+    let remoteCalls = (await readFile(sshLog, 'utf8')).trim().split('\n');
+    expect(remoteCalls).toContain('pwd');
+    expect(remoteCalls).toContain(`test -x ${managedRouter}`);
+    expect(remoteCalls).toContain('agent-router --version');
+    expect(remoteCalls).not.toContain(`${managedRouter} --version`);
+
+    await writeFile(managedRouterMarker, '');
+    await runMove('managed');
+    remoteCalls = (await readFile(sshLog, 'utf8')).trim().split('\n');
+    expect(remoteCalls).toContain(`${managedRouter} --version`);
+
+    await writeFile(invalidHomeMarker, '');
+    await writeFile(sshLog, '');
+    await runMove('invalid-home');
+    remoteCalls = (await readFile(sshLog, 'utf8')).trim().split('\n');
+    expect(remoteCalls).toContain('pwd');
+    expect(remoteCalls).toContain('agent-router --version');
+    expect(remoteCalls).not.toContain(`test -x ${managedRouter}`);
+  } finally {
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+  }
+}, 30_000);
 
 test.skipIf(!isLocalSshdAvailable())('move --remove-source deletes the source only after the remote restore is verified', async () => {
   const f = await setup();

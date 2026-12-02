@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import {
+  buildInteractiveSshArgs,
   buildScpDownloadArgs,
   buildScpUploadArgs,
   buildSshArgs,
@@ -46,6 +47,23 @@ test('builds hardened OpenSSH and SCP argument vectors with option termination',
     '--',
     'agent@100.64.0.9:/var/lib/router/chk.enc',
     '/tmp/local.enc',
+  ]);
+});
+
+test('builds interactive SSH args with a TTY request before the option terminator', () => {
+  const args = buildInteractiveSshArgs('agent@vps.tailnet.ts.net', ['tmux', 'attach', '-t', 'work'], 2222);
+  expect(args).toEqual([
+    '-o', 'BatchMode=yes',
+    '-o', 'StrictHostKeyChecking=yes',
+    '-o', 'ConnectTimeout=15',
+    '-p', '2222',
+    '-t',
+    '--',
+    'agent@vps.tailnet.ts.net',
+    'tmux',
+    'attach',
+    '-t',
+    'work',
   ]);
 });
 

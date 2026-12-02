@@ -132,6 +132,16 @@ export function buildSshArgs(
   ];
 }
 
+export function buildInteractiveSshArgs(
+  target: string,
+  remoteCommand: string[],
+  portOrOptions?: number | SshConnectionOptions,
+): string[] {
+  const args = buildSshArgs(target, remoteCommand, portOrOptions);
+  args.splice(args.indexOf('--'), 0, '-t');
+  return args;
+}
+
 export function buildScpUploadArgs(
   localArchivePath: string,
   target: string,
