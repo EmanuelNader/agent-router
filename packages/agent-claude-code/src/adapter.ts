@@ -9,7 +9,7 @@ import { z } from 'zod';
 const execFileAsync = promisify(execFile);
 
 export const SUPPORTED_CLAUDE_CODE_MAJOR_MINOR = '2.1.';
-export const CLAUDE_CODE_SETUP_VERSION = '2.1.329';
+export const CLAUDE_CODE_SETUP_VERSION = '2.1.335';
 
 export function findClaudeBinary(): string | null {
   const pathDirs = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
