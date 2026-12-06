@@ -36,7 +36,7 @@
     "e2e": "tsx scripts/e2e.ts"
   },
   "devDependencies": {
-    "@opencode/cli": "2.4.2",
+    "@opencode/cli": "2.4.4",
     "@types/node": "24.19.4",
     "tsx": "4.23.15",
     "typescript": "7.0.2",
